@@ -2447,8 +2447,9 @@ impl App {
                 ));
                 Task::none()
             }
-            Message::UsageLoaded(Ok(u)) => {
+            Message::UsageLoaded(Ok(mut u)) => {
                 self.usage_loading = false;
+                u.buckets.sort_by_key(usage_bucket_sort_key);
                 self.usage_info = Some(u);
                 Task::none()
             }
@@ -6144,6 +6145,17 @@ fn should_auto_refresh_conversation(
     true
 }
 
+fn usage_bucket_sort_key(b: &ipc::UsageBucket) -> i32 {
+    if b.bucket_type > 0 {
+        return b.bucket_type;
+    }
+    match b.label.trim() {
+        "현재 사용량" | "Current usage" => 1,
+        "주간 한도" | "Weekly limit" => 2,
+        _ => i32::MAX,
+    }
+}
+
 #[cfg(test)]
 mod url_safety_tests {
     use super::{
@@ -7521,8 +7533,33 @@ mod url_safety_tests {
 
         let _ = app.update(Message::SwitchSection(ActiveSection::UsageLimits));
         assert!(app.is_loading_visible());
-        let _ = app.update(Message::UsageLoaded(Ok(UsageInfo::default())));
+        let _ = app.update(Message::UsageLoaded(Ok(UsageInfo {
+            buckets: vec![
+                crate::ipc::UsageBucket {
+                    bucket_type: 2,
+                    label: "주간 한도".into(),
+                    used_ratio: 0.05,
+                    ..crate::ipc::UsageBucket::default()
+                },
+                crate::ipc::UsageBucket {
+                    bucket_type: 1,
+                    label: "현재 사용량".into(),
+                    used_ratio: 0.02,
+                    ..crate::ipc::UsageBucket::default()
+                },
+            ],
+            ..UsageInfo::default()
+        })));
         assert!(!app.is_loading_visible());
+        let bucket_types: Vec<i32> = app
+            .usage_info
+            .as_ref()
+            .unwrap()
+            .buckets
+            .iter()
+            .map(|b| b.bucket_type)
+            .collect();
+        assert_eq!(bucket_types, vec![1, 2]);
 
         let _ = app.update(Message::SwitchSection(ActiveSection::Personalize));
         let _ = app.update(Message::SetPersonalizeTab("skills".into()));

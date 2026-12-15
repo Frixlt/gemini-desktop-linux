@@ -6,7 +6,9 @@ During release, `.github/workflows/release.yml` promotes `## [Unreleased]` to `#
 
 ## [Unreleased]
 
-<!-- Add user-facing changes in English under ### Highlights, ### Features, or ### Fixes & Polish. -->
+### Fixes
+
+- **Stable Usage Limits Bucket Order**: Sort decoded usage limit buckets deterministically (`Current usage` before `Weekly limit`) in both `gemini-remote` and `gemini-ui` so clicking Refresh no longer swaps the first two items when upstream protobuf map entries arrive in varying order.
 
 ## [v0.4.6] - 2026-12-11
 

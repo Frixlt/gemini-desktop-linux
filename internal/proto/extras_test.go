@@ -137,6 +137,44 @@ func TestDecodeListGeminiAppArtifactsAndUsageInfo(t *testing.T) {
 	}
 }
 
+func TestDecodeGetUsageInfoResponseStableBucketOrder(t *testing.T) {
+	makeBucket := func(bucketType int32, ratio float32) []byte {
+		detail := NewBuilder()
+		detail.AppendTag(2, WireFixed32)
+		var f32 [4]byte
+		binary.LittleEndian.PutUint32(f32[:], math.Float32bits(ratio))
+		detail.buf = append(detail.buf, f32[:]...)
+
+		b := NewBuilder()
+		b.AppendInt32(1, bucketType)
+		b.AppendMessage(2, detail.Bytes())
+		return b.Bytes()
+	}
+
+	// 서버가 protobuf map 순회 순서 때문에 주간 한도(2)를 현재 사용량(1)보다 먼저 보내도
+	// 항상 1(현재 사용량) -> 2(주간 한도) -> 기타 순으로 정렬되어야 한다.
+	resp := NewBuilder()
+	resp.AppendMessage(3, makeBucket(0, 0.90))
+	resp.AppendMessage(3, makeBucket(2, 0.05))
+	resp.AppendMessage(3, makeBucket(1, 0.02))
+
+	info, err := DecodeGetUsageInfoResponse(resp.Bytes())
+	if err != nil {
+		t.Fatalf("사용량 디코딩 실패: %v", err)
+	}
+	if len(info.Buckets) != 3 {
+		t.Fatalf("버킷 개수 불일치: got=%d want=3", len(info.Buckets))
+	}
+	wantTypes := []int32{1, 2, 0}
+	wantLabels := []string{"현재 사용량", "주간 한도", "사용량 한도"}
+	for i := range wantTypes {
+		if info.Buckets[i].BucketType != wantTypes[i] || info.Buckets[i].Label != wantLabels[i] {
+			t.Fatalf("buckets[%d] 불일치: got=(%d, %q) want=(%d, %q)",
+				i, info.Buckets[i].BucketType, info.Buckets[i].Label, wantTypes[i], wantLabels[i])
+		}
+	}
+}
+
 func TestDecodeConversationTurnCleanTextAndStatus(t *testing.T) {
 	disp := NewBuilder()
 	disp.AppendString(1, "[span_0](start_span)원본 텍스트[span_0](end_span)")

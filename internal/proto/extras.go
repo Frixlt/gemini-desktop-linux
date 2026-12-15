@@ -3,6 +3,7 @@ package proto
 import (
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 )
 
@@ -758,7 +759,26 @@ func DecodeGetUsageInfoResponse(data []byte) (*UsageInfo, error) {
 			}
 		}
 	}
+	// 서버 응답의 field 3은 protobuf map 엔트리로 직렬화되어 순회 순서가 비결정적이므로
+	// BucketType 기준(1: 현재 사용량, 2: 주간 한도, 그 외 오름차순)으로 안정 정렬한다.
+	sort.SliceStable(info.Buckets, func(i, j int) bool {
+		return usageBucketSortKey(info.Buckets[i]) < usageBucketSortKey(info.Buckets[j])
+	})
 	return info, nil
+}
+
+func usageBucketSortKey(b UsageBucket) int32 {
+	if b.BucketType > 0 {
+		return b.BucketType
+	}
+	switch strings.TrimSpace(b.Label) {
+	case "현재 사용량", "Current usage":
+		return 1
+	case "주간 한도", "Weekly limit":
+		return 2
+	default:
+		return math.MaxInt32
+	}
 }
 
 // EncodeCreateSharedConversationRequest는 대화 공유 링크 생성 요청을 인코딩한다.
