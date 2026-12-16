@@ -54,20 +54,43 @@ GEMINI_DEBUG_WIRE=1 gemini-remote ask --temp "ping"
 
 ---
 
-## 3. 신버전 앱/UI 추적 체크리스트
+## 3. 신버전 앱/UI 자동 감지 및 추적 워크플로
 
-새 버전 Gemini 앱이 출시되었거나 새 기능을 이식할 때 아래 4단계를 순서대로 수행합니다.
+새 버전 Gemini 앱 감지와 Diff 분석은 저장소 스크립트와 GitHub Actions로 자동화되어 있습니다.
+
+### 3.1 경량 버전 감지 (`scripts/upstream-check.sh` + GitHub Actions)
+- 로컬에서 1KB Omaha 조회로 최신 `m1-prod` 버전과 현재 `internal/robin/client.go`의 `AppVersion`을 비교합니다.
+  ```bash
+  ./scripts/upstream-check.sh           # 사람 읽기용 요약
+  ./scripts/upstream-check.sh --json    # JSON + DMG ETag/Last-Modified
+  ./scripts/upstream-check.sh --exit-code  # 신버전 시 exit 10
+  ```
+- `.github/workflows/upstream-check.yml`이 매일 09:00 KST에 자동 실행되어 신버전 감지 시 중복 없이 추적 Issue를 생성합니다.
+
+### 3.2 원클릭 Upstream Diff (`scripts/upstream-diff.sh`)
+- 공식 DMG를 받아 `Info.plist`, RPC 경로, `FEATURE_MODE_*`, `FirstPartyToolSchemas.bundle`, `ko.lproj` UI 문자열을 추출해 로컬 캐시(`~/.cache/gemini-remote-linux/upstream-baselines/<version>/`)에 저장하고 이전 기준선과의 차이만 Markdown 리포트로 출력합니다.
+  ```bash
+  # 이전 기준선 대비 변경분 리포트 출력
+  ./scripts/upstream-diff.sh
+
+  # 포팅 완료 후 공개용 안전 메타데이터 기준선(scripts/upstream-baseline.json) 갱신
+  ./scripts/upstream-diff.sh --save-baseline
+  ```
+- **보안 분리**: 상세 심볼·문자열 스냅샷은 로컬 캐시(`~/.cache/...`)에만 보관되며, Git 저장소의 `scripts/upstream-baseline.json`에는 공개 버전·ETag·집계 카운트만 기록합니다.
+
+### 3.3 신버전 이식 체크리스트
 
 1. **메타데이터·인증 변화 확인**
    - `app_version` 문자열, OAuth 요청 스코프, 필수 `RequestMetadata` 변경 여부 확인.
 2. **프로토콜 스키마 Diff 및 골든 테스트 추가**
-   - 신규/변경 RPC 메서드, Proto2 확장 번호, 기능 모드 코드(`FEATURE_MODE_*`), 도구 선언 스키마 변경을 `internal/proto`에 반영.
+   - `upstream-diff.sh` 리포트의 신규 RPC 메서드, Proto2 확장 번호, `FEATURE_MODE_*`, 도구 선언 스키마 변경을 `internal/proto`에 반영.
    - 민감 정보를 제거한 합성/익명 와이어 픽스처를 `internal/proto/*_test.go`에 추가해 파서 회귀를 고정.
 3. **IPC 계약 동기화**
    - 새 데이터가 UI에 필요하면 `internal/localapi` JSON 응답과 `ui/src/ipc.rs` 구조체에 `omitempty` + `#[serde(default)]`로 추가.
    - `internal/localapi/contract_test.go` 및 `ui/src/ipc.rs` 테스트에 새 필드 검증 추가.
 4. **UI 모듈 국소 반영**
-   - 변경 대상 화면 파일(`sidebar.rs`, `chat_view.rs`, `modals.rs`, `popovers.rs`, `pages.rs`)만 수정하고 `AGENTS.md`의 유휴 리드로우 0·프레임 할당 억제 원칙을 유지.
+   - 변경 대상 화면 파일(`sidebar.rs`, `chat_view.rs`, `modals.rs`, `popovers.rs`, `pages.rs`, `markdown_view.rs`)만 수정하고 `AGENTS.md`의 유휴 리드로우 0·프레임 할당 억제 원칙을 유지.
+   - 완료 후 `CHANGELOG.md`의 `## [Unreleased]`(영문)와 `scripts/upstream-baseline.json`을 갱신.
 
 ---
 

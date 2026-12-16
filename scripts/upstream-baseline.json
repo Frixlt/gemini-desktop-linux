@@ -1,0 +1,24 @@
+{
+  "version": "1.156.8.1774",
+  "bundle_id": "com.google.GeminiMacOS",
+  "channel": "m1-prod",
+  "min_macos": "15.0",
+  "dmg_url": "https://dl.google.com/release2/j33ro/release/Gemini.dmg",
+  "dmg_etag": "\"74f1e53\"",
+  "dmg_last_modified": "Sun, 13 Dec 2026 23:21:27 GMT",
+  "dmg_content_length": 219051486,
+  "counts": {
+    "rpc_paths": 188,
+    "feature_modes": 72,
+    "tool_schema_files": 4,
+    "tool_operations": {
+      "client_workspace_agent.json": 3,
+      "desktop_browser_tools_agent.json": 13,
+      "desktop_computer_use_agent.json": 26,
+      "device_tools_agent.json": 17
+    },
+    "ko_lproj_strings": 6892,
+    "en_lproj_strings": 6892
+  },
+  "updated_at_utc": "2026-12-16T18:07:57Z"
+}

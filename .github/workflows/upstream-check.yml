@@ -1,0 +1,58 @@
+name: Upstream Gemini Check
+
+on:
+  schedule:
+    # Daily at 00:00 UTC (09:00 KST)
+    - cron: "0 0 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check-upstream:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check latest macOS Gemini.app via Omaha
+        id: check
+        run: ./scripts/upstream-check.sh --github-output
+
+      - name: Open tracking issue if newer version is available
+        if: steps.check.outputs.update_available == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CURRENT_VER: ${{ steps.check.outputs.current_version }}
+          LATEST_VER: ${{ steps.check.outputs.latest_version }}
+          DMG_URL: ${{ steps.check.outputs.dmg_url }}
+          DMG_LAST_MODIFIED: ${{ steps.check.outputs.dmg_last_modified }}
+          DMG_ETAG: ${{ steps.check.outputs.dmg_etag }}
+        run: |
+          TITLE="upstream: Gemini macOS ${LATEST_VER} 출시 감지 (현재 ${CURRENT_VER})"
+          EXISTING="$(gh issue list --state all --search "Gemini macOS ${LATEST_VER} in:title" --json number --jq 'length')"
+          if [[ "${EXISTING}" != "0" ]]; then
+            echo "Issue for ${LATEST_VER} already exists; skipping."
+            exit 0
+          fi
+
+          gh issue create \
+            --title "${TITLE}" \
+            --body "$(cat <<EOF
+          Google Update (Omaha \`m1-prod\`)에서 새 macOS Gemini.app 릴리즈가 감지되었습니다.
+
+          - **현재 반영 버전**: \`${CURRENT_VER}\`
+          - **신규 업스트림 버전**: \`${LATEST_VER}\`
+          - **공식 DMG**: ${DMG_URL}
+          - **Last-Modified / ETag**: \`${DMG_LAST_MODIFIED}\` / \`${DMG_ETAG}\`
+
+          ### 로컬 Diff 및 포팅 시작 명령
+          \`\`\`bash
+          ./scripts/upstream-diff.sh
+          # 포팅 완료 후 기준선 갱신 및 검증
+          ./scripts/upstream-diff.sh --save-baseline
+          ./scripts/perf-guard.sh --full
+          \`\`\`
+          EOF
+          )"
