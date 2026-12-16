@@ -326,3 +326,171 @@ fn 페이지_스냅샷() {
         }
     }
 }
+
+/// `GEMINI_UI_LIVE_E2E_DIR`이 설정된 경우 실제 데몬 소켓에 연결하고
+/// `iced_test::Simulator`로 각 버튼을 하나하나 클릭해 메시지 방출·상태 전이·렌더링을 검증한다.
+#[test]
+fn 에이전트_클릭_및_실서버_동작_검증() {
+    let Ok(dir_str) = std::env::var("GEMINI_UI_LIVE_E2E_DIR") else {
+        return;
+    };
+    let dir = PathBuf::from(dir_str);
+    std::fs::create_dir_all(&dir).expect("E2E 출력 디렉터리 생성");
+
+    let save_shot = |app: &App, name: &str| {
+        let settings = iced_test::core::Settings {
+            default_font: font_regular(),
+            ..iced_test::core::Settings::default()
+        };
+        let mut sim = Simulator::with_size(
+            settings,
+            Size::new(WINDOW.0, WINDOW.1),
+            app.view(window::Id::unique()),
+        );
+        let snapshot = sim.snapshot(&app.cached_iced_theme).expect("렌더링");
+        let path = dir.join(format!("{name}-tiny-skia.png"));
+        let _ = std::fs::remove_file(&path);
+        snapshot.matches_image(path).expect("PNG 저장");
+    };
+
+    let click_label = |app: &mut App, label: &str| -> Vec<crate::Message> {
+        let settings = iced_test::core::Settings {
+            default_font: font_regular(),
+            ..iced_test::core::Settings::default()
+        };
+        let mut sim = Simulator::with_size(
+            settings,
+            Size::new(WINDOW.0, WINDOW.1),
+            app.view(window::Id::unique()),
+        );
+        sim.click(label)
+            .unwrap_or_else(|e| panic!("'{label}' 버튼 클릭 실패: {e:?}"));
+        let msgs: Vec<crate::Message> = sim.into_messages().collect();
+        assert!(!msgs.is_empty(), "'{label}' 클릭 후 메시지 미발생");
+        msgs
+    };
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+
+    let (mut app, _) = App::new(true);
+    app.locale = Locale::Ko;
+    app.theme_mode = ThemeMode::Dark;
+    app.palette = AppTheme::load_with_mode(ThemeMode::Dark, false);
+    app.cached_iced_theme = app.palette.to_iced_theme();
+    app.window_width = WINDOW.0;
+    app.window_height = WINDOW.1;
+    app.daemon_connected = true;
+    app.daemon_connecting = false;
+    app.daemon_label = "연결됨".into();
+
+    // 0) 초기 대화 목록 실서버 로드
+    let convs = rt
+        .block_on(crate::ipc::list_conversations(20))
+        .expect("실서버 대화 목록 조회");
+    let _ = app.update(crate::Message::ConversationsLoaded(Ok(convs.clone())));
+    save_shot(&app, "01-initial-home");
+
+    // 1) 사이드바 '에이전트' 버튼 직접 클릭 -> OpenAgentMonothread 방출 확인
+    let msgs = click_label(&mut app, "에이전트");
+    assert!(
+        msgs.iter()
+            .any(|m| matches!(m, crate::Message::OpenAgentMonothread)),
+        "OpenAgentMonothread 미발생: {msgs:?}"
+    );
+    for m in msgs {
+        let _ = app.update(m);
+    }
+    assert!(app.active_conv_is_monothread);
+    assert!(app.loading_history);
+
+    // 실서버 Monothread 대화 로드
+    let mono = rt
+        .block_on(crate::ipc::get_agent_monothread(
+            String::new(),
+            30,
+            String::new(),
+        ))
+        .expect("실서버 Monothread 조회");
+    let mono_turns_count = mono.turns.len();
+    let seq = app.conv_load_seq;
+    let _ = app.update(crate::Message::AgentMonothreadLoaded(
+        seq,
+        Ok(Box::new(mono)),
+    ));
+    assert!(!app.loading_history);
+    assert!(app.active_conv_is_monothread);
+    assert!(!app.messages.is_empty(), "Monothread 메시지가 비어 있음");
+    println!("[E2E] 에이전트 클릭 -> Monothread {mono_turns_count}턴 로드 & 렌더 성공");
+    save_shot(&app, "02-agent-monothread-live");
+
+    // 2) 에이전트 작업(Vega) 패널 토글 & 중지 버튼 클릭 검증
+    let sample_runs: Vec<crate::ipc::VegaTaskRun> = de(json!([{
+        "run_id": "run_test_1",
+        "task_id": "task_test_1",
+        "revision": 3,
+        "title": "백그라운드 저장소 점검",
+        "state": 2,
+        "state_label": "running",
+        "activity_text": "릴리즈 노트 확인 중"
+    }]));
+    let _ = app.update(crate::Message::AgentRunsLoaded(Ok(sample_runs)));
+    let toggle_msgs = click_label(&mut app, "에이전트 작업 (1)");
+    assert!(
+        toggle_msgs
+            .iter()
+            .any(|m| matches!(m, crate::Message::ToggleAgentRunsPanel)),
+        "ToggleAgentRunsPanel 미발생"
+    );
+    for m in toggle_msgs {
+        let _ = app.update(m);
+    }
+    assert!(app.agent_runs_open);
+    save_shot(&app, "03-agent-runs-panel-open");
+
+    let stop_msgs = click_label(&mut app, "중지");
+    assert!(
+        stop_msgs.iter().any(|m| matches!(
+            m,
+            crate::Message::ApplyAgentTaskAction { action, .. } if action == "stop_run"
+        )),
+        "ApplyAgentTaskAction(stop_run) 미발생"
+    );
+    println!("[E2E] 에이전트 작업 토글 & 중지 버튼 클릭 검증 성공");
+
+    // 3) 사이드바 '새 채팅' 버튼 직접 클릭 -> Monothread 상태 해제 확인
+    let new_chat_msgs = click_label(&mut app, "새 채팅");
+    assert!(
+        new_chat_msgs
+            .iter()
+            .any(|m| matches!(m, crate::Message::NewChat)),
+        "NewChat 미발생"
+    );
+    for m in new_chat_msgs {
+        let _ = app.update(m);
+    }
+    assert!(!app.active_conv_is_monothread);
+    assert!(!app.agent_runs_open);
+    assert!(app.messages.is_empty());
+    save_shot(&app, "04-back-to-new-chat");
+
+    // 4) 일반 대화방 클릭 -> SelectConversation + 실서버 턴 로드 검증
+    if let Some(first) = convs.conversations.first() {
+        let cid = first.conversation_id.clone();
+        let _ = app.update(crate::Message::SelectConversation(
+            cid.clone(),
+            first.title.clone(),
+        ));
+        assert!(!app.active_conv_is_monothread);
+        let turns = rt
+            .block_on(crate::ipc::list_turns(cid.clone(), 20))
+            .expect("일반 대화 턴 조회");
+        let seq2 = app.conv_load_seq;
+        let _ = app.update(crate::Message::TurnsLoaded(seq2, cid, Ok(turns)));
+        save_shot(&app, "05-normal-conversation-live");
+        println!("[E2E] 일반 대화 선택 및 전환 검증 성공");
+    }
+}
+

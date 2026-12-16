@@ -1317,6 +1317,19 @@ fn lookup(ko: &str) -> Option<(&'static str, &'static str, &'static str)> {
             "オフライン — クリックで再接続",
             "离线 — 点击重新连接",
         ),
+        "에이전트" => ("Agent", "エージェント", "智能体"),
+        "에이전트 작업" => ("Agent tasks", "エージェントタスク", "智能体任务"),
+        "에이전트 대화 불러오기 실패" => (
+            "Failed to load Agent conversation",
+            "エージェント会話の読み込みに失敗",
+            "加载智能体对话失败",
+        ),
+        "에이전트 작업 제어 실패" => (
+            "Failed to update agent task",
+            "エージェントタスクの操作に失敗",
+            "操作智能体任务失败",
+        ),
+        "중지" => ("Stop", "停止", "停止"),
 
         _ => return None,
     };

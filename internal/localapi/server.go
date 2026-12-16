@@ -49,6 +49,8 @@ type Server struct {
 	libraryCache     ttlCache[[]proto.AppArtifact]
 	skillsCache      ttlCache[*proto.ListSkillsResult]
 	importsCache     ttlCache[[]proto.ImportEntry]
+	vegaTasksCache   ttlCache[*proto.ListVegaTasksResult]
+	vegaRunsCache    ttlCache[*proto.ListVegaTaskRunsResult]
 
 	// 테스트에서 조기 EOF 턴 복구 폴링 간격을 단축할 때 사용한다(0이면 기본 800ms).
 	eofRecoverDelay time.Duration
@@ -105,6 +107,11 @@ func NewServer(cfg *config.Config, robinCli *robin.Client, sockPath string) *Ser
 	mux.HandleFunc("POST /v1/schedules/{id}/run", s.handleRunScheduleNow)
 	mux.HandleFunc("GET /v1/library", s.handleListLibrary)
 	mux.HandleFunc("GET /v1/library/image", s.handleProxyLibraryImage)
+	mux.HandleFunc("GET /v1/agent/monothread", s.handleGetAgentMonothread)
+	mux.HandleFunc("GET /v1/agent/tasks", s.handleListAgentTasks)
+	mux.HandleFunc("GET /v1/agent/runs", s.handleListAgentRuns)
+	mux.HandleFunc("GET /v1/agent/runs/{id}", s.handleGetAgentRun)
+	mux.HandleFunc("POST /v1/agent/task-action", s.handleApplyAgentTaskAction)
 	mux.HandleFunc("POST /v1/chat/stream", s.handleChatStream)
 	mux.HandleFunc("POST /v1/chat/abort", s.handleChatAbort)
 

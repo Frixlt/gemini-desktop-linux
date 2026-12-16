@@ -12,34 +12,35 @@ import (
 	"time"
 )
 
-// GranularToolNames는 Gemini.app 1.150.3.1601 desktop_computer_use_agent.json의
-// 세분화 Computer Use 25개 도구 목록이다.
+// GranularToolNames는 Gemini.app 1.156.8.1774 desktop_computer_use_agent.json의
+// 세분화 Computer Use 26개 도구 목록이다.
 var granularToolSet = map[string]struct{}{
-	"click":           {},
-	"double_click":    {},
-	"triple_click":    {},
-	"right_click":     {},
-	"middle_click":    {},
-	"mouse_down":      {},
-	"mouse_up":        {},
-	"move":            {},
-	"drag_and_drop":   {},
-	"scroll":          {},
-	"type":            {},
-	"press_key":       {},
-	"key_down":        {},
-	"key_up":          {},
-	"hotkey":          {},
-	"wait":            {},
-	"take_screenshot": {},
-	"open_app":        {},
-	"read_screen":     {},
-	"read_som":        {},
-	"click_element":   {},
-	"get_clipboard":   {},
-	"set_clipboard":   {},
-	"run_applescript": {},
-	"run_script":      {},
+	"click":                {},
+	"double_click":         {},
+	"triple_click":         {},
+	"right_click":          {},
+	"middle_click":         {},
+	"mouse_down":           {},
+	"mouse_up":             {},
+	"move":                 {},
+	"drag_and_drop":        {},
+	"scroll":               {},
+	"type":                 {},
+	"press_key":            {},
+	"key_down":             {},
+	"key_up":               {},
+	"hotkey":               {},
+	"wait":                 {},
+	"request_take_control": {},
+	"take_screenshot":      {},
+	"open_app":             {},
+	"read_screen":          {},
+	"read_som":             {},
+	"click_element":        {},
+	"get_clipboard":        {},
+	"set_clipboard":        {},
+	"run_applescript":      {},
+	"run_script":           {},
 }
 
 // IsGranularTool은 주어진 도구 이름이 세분화 Computer Use 도구인지 판별한다.

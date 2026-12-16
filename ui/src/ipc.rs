@@ -291,6 +291,10 @@ pub struct ConversationSummary {
     #[serde(default)]
     pub is_agent_chat: bool,
     #[serde(default)]
+    pub agent_chat_status: i32,
+    #[serde(default)]
+    pub conversation_type: i32,
+    #[serde(default)]
     pub has_unread: bool,
     #[serde(default)]
     pub in_progress: bool,
@@ -802,6 +806,8 @@ pub struct ChatStreamRequest {
     pub personal_intelligence: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub agent_task: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub agent_direct_message: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub target_device_id: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -1458,6 +1464,283 @@ pub async fn delete_import(import_id: String) -> Result<(), String> {
     Ok(())
 }
 
+// =========================================================================
+// Gemini 1.156 에이전트 (Monothread 연속 대화 · VegaTasks 백그라운드 실행)
+// =========================================================================
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct MonothreadTopicCluster {
+    #[serde(default)]
+    pub cluster_id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub start_request_id: String,
+    #[serde(default)]
+    pub end_request_id: String,
+    #[serde(default)]
+    pub turn_count: i32,
+    #[serde(default)]
+    pub start_unix: i64,
+    #[serde(default)]
+    pub end_unix: i64,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct MonothreadTosConsentCard {
+    #[serde(default)]
+    pub tos_version_no: i64,
+    #[serde(default)]
+    pub header_text: String,
+    #[serde(default)]
+    pub bullet_markdown: String,
+    #[serde(default)]
+    pub footer_markdown: String,
+    #[serde(default)]
+    pub continue_label: String,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct MonothreadConnectAppsCard {
+    #[serde(default)]
+    pub header_text: String,
+    #[serde(default)]
+    pub body_text: String,
+    #[serde(default)]
+    pub connect_label: String,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct MonothreadConversation {
+    #[serde(default)]
+    pub conversation_id: String,
+    #[serde(default)]
+    pub turns: Vec<ConversationTurn>,
+    #[serde(default)]
+    pub older_page_token: String,
+    #[serde(default)]
+    pub in_flight_request_id: String,
+    #[serde(default)]
+    pub active_interaction_id: String,
+    #[serde(default)]
+    pub tos_consent_card: Option<MonothreadTosConsentCard>,
+    #[serde(default)]
+    pub connect_apps_card: Option<MonothreadConnectAppsCard>,
+    #[serde(default)]
+    pub topic_clusters: Vec<MonothreadTopicCluster>,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct VegaTask {
+    #[serde(default)]
+    pub task_id: String,
+    #[serde(default)]
+    pub revision: i64,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub status: i32,
+    #[serde(default)]
+    pub status_label: String,
+    #[serde(default)]
+    pub schedule_summary: String,
+    #[serde(default)]
+    pub next_run_unix: i64,
+    #[serde(default)]
+    pub conversation_id: String,
+    #[serde(default)]
+    pub supports_run_now: bool,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct VegaChoiceOption {
+    #[serde(default)]
+    pub option_id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub subtitle: String,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct VegaPendingInput {
+    #[serde(default)]
+    pub input_id: String,
+    #[serde(default)]
+    pub action_chip_label: String,
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default)]
+    pub options: Vec<VegaChoiceOption>,
+    #[serde(default)]
+    pub allow_free_text: bool,
+    #[serde(default)]
+    pub review_heading: String,
+    #[serde(default)]
+    pub confirm_label: String,
+    #[serde(default)]
+    pub pending_hash: String,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct VegaTrajectoryStep {
+    #[serde(default)]
+    pub state: i32,
+    #[serde(default)]
+    pub state_label: String,
+    #[serde(default)]
+    pub timestamp_unix: i64,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub narration_markdown: String,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct VegaTaskRun {
+    #[serde(default)]
+    pub run_id: String,
+    #[serde(default)]
+    pub task_id: String,
+    #[serde(default)]
+    pub revision: i64,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub recurring: bool,
+    #[serde(default)]
+    pub state: i32,
+    #[serde(default)]
+    pub state_label: String,
+    #[serde(default)]
+    pub activity_text: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub pending_input: Option<VegaPendingInput>,
+    #[serde(default)]
+    pub updated_unix: i64,
+    #[serde(default)]
+    pub steps: Vec<VegaTrajectoryStep>,
+    #[serde(default)]
+    pub conversation_id: String,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ListVegaTasksResponse {
+    #[serde(default)]
+    pub tasks: Vec<VegaTask>,
+    #[serde(default)]
+    pub next_page_token: String,
+    #[serde(default)]
+    pub total_size: i32,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ListVegaTaskRunsResponse {
+    #[serde(default)]
+    pub runs: Vec<VegaTaskRun>,
+    #[serde(default)]
+    pub next_page_token: String,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct VegaTaskActionRequest {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub task_id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub run_id: String,
+    #[serde(skip_serializing_if = "is_zero_i64")]
+    pub expected_revision: i64,
+    pub action: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub steer_message: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub input_id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub selected_option_id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub free_text: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub confirmed: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub pending_hash: String,
+}
+
+fn is_zero_i64(v: &i64) -> bool {
+    *v == 0
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct VegaTaskActionResponse {
+    #[serde(default)]
+    pub client_action_id: String,
+    #[serde(default)]
+    pub code: i32,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub task: Option<VegaTask>,
+    #[serde(default)]
+    pub run: Option<VegaTaskRun>,
+}
+
+/// Gemini 1.156 에이전트 연속 대화(Monothread)를 조회한다.
+pub async fn get_agent_monothread(
+    conversation_id: String,
+    page_size: i32,
+    page_token: String,
+) -> Result<MonothreadConversation, String> {
+    let mut parts = vec![format!("page_size={}", page_size.clamp(1, 100))];
+    if !conversation_id.is_empty() {
+        parts.push(format!(
+            "conversation_id={}",
+            url_encode_query(&conversation_id)
+        ));
+    }
+    if !page_token.is_empty() {
+        parts.push(format!("page_token={}", url_encode_query(&page_token)));
+    }
+    let path = format!("/v1/agent/monothread?{}", parts.join("&"));
+    request_json("GET", &path, None).await
+}
+
+/// Gemini 1.156 에이전트 태스크 실행(VegaTaskRun) 목록을 조회한다.
+pub async fn list_agent_runs(refresh: bool) -> Result<Vec<VegaTaskRun>, String> {
+    let path = if refresh {
+        "/v1/agent/runs?refresh=1"
+    } else {
+        "/v1/agent/runs"
+    };
+    let resp: ListVegaTaskRunsResponse = request_json("GET", path, None).await?;
+    Ok(resp.runs)
+}
+
+/// Gemini 1.156 에이전트 태스크/실행에 제어 액션(pause/resume/run_now/delete/stop_run 등)을 적용한다.
+pub async fn apply_agent_task_action(
+    req: VegaTaskActionRequest,
+) -> Result<VegaTaskActionResponse, String> {
+    let body = serde_json::to_vec(&req).map_err(|e| e.to_string())?;
+    request_json("POST", "/v1/agent/task-action", Some(&body)).await
+}
+
 /// 커서 기반 바이트 버퍼로 매 줄 `drain`에 의한 반복 `memmove`를 피하면서 `\n` 단위로 UTF-8 줄을 추출한다.
 #[derive(Default)]
 struct LineBuffer {
@@ -2094,5 +2377,48 @@ mod tests {
             "HTTP 502: Bad Gateway"
         );
         assert_eq!(format_http_error(503, b"   "), "HTTP 503");
+    }
+
+    #[test]
+    fn 신규_v156_에이전트_dto_하위호환_역직렬화() {
+        let mono: MonothreadConversation = serde_json::from_str(
+            r#"{"conversation_id":"c_mono_1","turns":[],"older_page_token":"tok1","topic_clusters":[{"cluster_id":"cl1","label":"Morning Brief","turn_count":2}],"unknown_v157":true}"#,
+        )
+        .expect("MonothreadConversation 파싱");
+        assert_eq!(mono.conversation_id, "c_mono_1");
+        assert_eq!(mono.older_page_token, "tok1");
+        assert_eq!(mono.topic_clusters.len(), 1);
+        assert_eq!(mono.topic_clusters[0].label, "Morning Brief");
+
+        let runs: ListVegaTaskRunsResponse = serde_json::from_str(
+            r#"{"runs":[{"run_id":"r1","task_id":"t1","title":"Digest","state":2,"state_label":"running","activity_text":"Searching","steps":[{"state":2,"state_label":"done","text":"Fetched"}]}]}"#,
+        )
+        .expect("ListVegaTaskRunsResponse 파싱");
+        assert_eq!(runs.runs.len(), 1);
+        assert_eq!(runs.runs[0].state_label, "running");
+        assert_eq!(runs.runs[0].steps.len(), 1);
+
+        let req = ChatStreamRequest {
+            text: "hello".into(),
+            conversation_id: "c_mono_1".into(),
+            parent_request_id: String::new(),
+            parent_response_id: String::new(),
+            temporary: false,
+            bot_id: String::new(),
+            project_id: String::new(),
+            mode_category: 0,
+            mode_variant_id: String::new(),
+            skip_thinking: false,
+            thinking_level: 0,
+            feature_mode: 0,
+            personal_intelligence: false,
+            agent_task: true,
+            agent_direct_message: true,
+            target_device_id: String::new(),
+            target_device_name: String::new(),
+            file_paths: Vec::new(),
+        };
+        let encoded = serde_json::to_string(&req).expect("ChatStreamRequest 직렬화");
+        assert!(encoded.contains("\"agent_direct_message\":true"));
     }
 }

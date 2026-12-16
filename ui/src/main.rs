@@ -31,11 +31,12 @@ use ipc::{
     CollapsedBrowserBlock, ConversationSummary, ConversationTurn, DevicesResponse,
     ElicitationsGroup, FollowUpPrompt, GeminiQuotaResult, GeneratedImage, HealthResponse,
     ImportEntry, LibraryEntry, LibraryResponse, ListConversationsResponse, ListSkillsResponse,
-    ListTurnsResponse, ModelsResponse, Notebook, NotebooksResponse, RecommendedSchedule,
-    RegisteredDevice, RemoteEvent, RemoteSkill, RemoteStatusSnapshot, RemoteToolActivity,
-    ResponseSegmentBreak, ScheduleRunResult, ScheduledTask, SchedulesResponse, SearchHit,
-    SearchResponse, ShareResponse, StreamEvent, TurnArtifact, TurnAttachment, UIPreferences,
-    UsageInfo, UserProfile,
+    ListTurnsResponse, ModelsResponse, MonothreadConversation, MonothreadTopicCluster, Notebook,
+    NotebooksResponse, RecommendedSchedule, RegisteredDevice, RemoteEvent, RemoteSkill,
+    RemoteStatusSnapshot, RemoteToolActivity, ResponseSegmentBreak, ScheduleRunResult,
+    ScheduledTask, SchedulesResponse, SearchHit, SearchResponse, ShareResponse, StreamEvent,
+    TurnArtifact, TurnAttachment, UIPreferences, UsageInfo, UserProfile, VegaTaskActionRequest,
+    VegaTaskActionResponse, VegaTaskRun,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -561,6 +562,11 @@ pub(crate) struct App {
     conv_list_seq: u64,
     pub(crate) active_conv_id: Option<String>,
     pub(crate) active_conv_is_agent: bool,
+    pub(crate) active_conv_is_monothread: bool,
+    pub(crate) monothread_conv_id: Option<String>,
+    pub(crate) monothread_topic_clusters: Vec<MonothreadTopicCluster>,
+    pub(crate) agent_runs: Vec<VegaTaskRun>,
+    pub(crate) agent_runs_open: bool,
     pub(crate) active_project_id: Option<String>,
     pub(crate) active_title: String,
     parent_request_id: String,
@@ -734,6 +740,17 @@ pub(crate) enum Message {
     SelectConversation(String, String),
     SelectSearchHit(String, String, String),
     TurnsLoaded(u64, String, Result<ListTurnsResponse, String>),
+    OpenAgentMonothread,
+    AgentMonothreadLoaded(u64, Result<Box<MonothreadConversation>, String>),
+    AgentRunsLoaded(Result<Vec<VegaTaskRun>, String>),
+    ToggleAgentRunsPanel,
+    ApplyAgentTaskAction {
+        task_id: String,
+        run_id: String,
+        revision: i64,
+        action: String,
+    },
+    AgentTaskActionApplied(Result<Box<VegaTaskActionResponse>, String>),
     NewChat,
     StartRename(String, String),
     RenameDraftChanged(String),
@@ -1028,6 +1045,11 @@ impl App {
             conv_list_seq: 0,
             active_conv_id: None,
             active_conv_is_agent: false,
+            active_conv_is_monothread: false,
+            monothread_conv_id: None,
+            monothread_topic_clusters: Vec::new(),
+            agent_runs: Vec::new(),
+            agent_runs_open: false,
             active_project_id: None,
             active_title: String::new(),
             parent_request_id: String::new(),
@@ -1239,6 +1261,9 @@ impl App {
         }
         self.active_conv_id = None;
         self.active_conv_is_agent = false;
+        self.active_conv_is_monothread = false;
+        self.monothread_topic_clusters.clear();
+        self.agent_runs_open = false;
         self.active_project_id = None;
         self.active_title.clear();
         self.parent_request_id.clear();
@@ -1697,6 +1722,18 @@ impl App {
         self.preserve_scroll_on_turns_load = true;
         self.conv_load_seq = self.conv_load_seq.wrapping_add(1);
         let seq = self.conv_load_seq;
+        if self.active_conv_is_monothread {
+            let mono_task = Task::perform(
+                ipc::get_agent_monothread(conv_id, 30, String::new()),
+                move |res| Message::AgentMonothreadLoaded(seq, res.map(Box::new)),
+            );
+            let runs_task = Task::perform(ipc::list_agent_runs(true), Message::AgentRunsLoaded);
+            return if include_sidebar {
+                Task::batch([self.reload_conversations(), mono_task, runs_task])
+            } else {
+                Task::batch([mono_task, runs_task])
+            };
+        }
         let id_for_cb = conv_id.clone();
         let turns_task = Task::perform(ipc::list_turns(conv_id, 50), move |res| {
             Message::TurnsLoaded(seq, id_for_cb, res)
@@ -3148,6 +3185,100 @@ impl App {
                         "以前の会話の読み込みに失敗",
                         "加载更多历史对话失败",
                     )
+                ));
+                Task::none()
+            }
+            Message::OpenAgentMonothread => {
+                self.model_menu_open = false;
+                self.search_modal_open = false;
+                self.temporary_chat = false;
+                let existing_id = self.monothread_conv_id.clone().unwrap_or_default();
+                self.reset_chat_state(true);
+                self.active_conv_is_monothread = true;
+                self.active_conv_is_agent = true;
+                self.active_title = t(self.locale, "에이전트").to_string();
+                self.composer_mode = ComposerMode::Chat;
+                self.loading_history = true;
+                if !existing_id.is_empty() {
+                    self.active_conv_id = Some(existing_id.clone());
+                }
+                let seq = self.conv_load_seq;
+                Task::batch([
+                    Task::perform(
+                        ipc::get_agent_monothread(existing_id, 30, String::new()),
+                        move |res| Message::AgentMonothreadLoaded(seq, res.map(Box::new)),
+                    ),
+                    Task::perform(ipc::list_agent_runs(false), Message::AgentRunsLoaded),
+                ])
+            }
+            Message::AgentMonothreadLoaded(seq, Ok(mono)) => {
+                let mono = *mono;
+                if seq != self.conv_load_seq || !self.active_conv_is_monothread {
+                    if seq == self.conv_load_seq {
+                        self.refreshing_conversation = false;
+                        self.preserve_scroll_on_turns_load = false;
+                    }
+                    return Task::none();
+                }
+                let conv_id = mono.conversation_id.clone();
+                if !conv_id.is_empty() {
+                    self.active_conv_id = Some(conv_id.clone());
+                    self.monothread_conv_id = Some(conv_id.clone());
+                }
+                self.monothread_topic_clusters = mono.topic_clusters;
+                self.update_inner(Message::TurnsLoaded(
+                    seq,
+                    conv_id,
+                    Ok(ListTurnsResponse { turns: mono.turns }),
+                ))
+            }
+            Message::AgentMonothreadLoaded(seq, Err(e)) => {
+                if seq == self.conv_load_seq && self.active_conv_is_monothread {
+                    self.loading_history = false;
+                    self.refreshing_conversation = false;
+                    self.preserve_scroll_on_turns_load = false;
+                    self.error_banner = Some(format!(
+                        "{}: {e}",
+                        t(self.locale, "에이전트 대화 불러오기 실패")
+                    ));
+                }
+                Task::none()
+            }
+            Message::AgentRunsLoaded(Ok(runs)) => {
+                self.agent_runs = runs;
+                Task::none()
+            }
+            Message::AgentRunsLoaded(Err(_)) => {
+                // Vega facade 미활성 계정은 조용히 무시하고 Monothread 에이전트 대화를 그대로 사용한다.
+                self.agent_runs.clear();
+                Task::none()
+            }
+            Message::ToggleAgentRunsPanel => {
+                self.agent_runs_open = !self.agent_runs_open;
+                Task::none()
+            }
+            Message::ApplyAgentTaskAction {
+                task_id,
+                run_id,
+                revision,
+                action,
+            } => Task::perform(
+                ipc::apply_agent_task_action(VegaTaskActionRequest {
+                    task_id,
+                    run_id,
+                    expected_revision: revision,
+                    action,
+                    ..Default::default()
+                }),
+                |res| Message::AgentTaskActionApplied(res.map(Box::new)),
+            ),
+            Message::AgentTaskActionApplied(Ok(_)) => {
+                Task::perform(ipc::list_agent_runs(true), Message::AgentRunsLoaded)
+            }
+            Message::AgentTaskActionApplied(Err(e)) => {
+                self.error_banner = Some(format!(
+                    "{}: {e}",
+                    t(self.locale, "에이전트 작업 제어 실패")
                 ));
                 Task::none()
             }
@@ -5163,6 +5294,7 @@ impl App {
             feature_mode,
             personal_intelligence: self.personal_intelligence,
             agent_task: is_task || self.active_conv_is_agent,
+            agent_direct_message: self.active_conv_is_monothread,
             target_device_id,
             target_device_name,
             file_paths,
@@ -6528,13 +6660,8 @@ mod url_safety_tests {
         let make_conv = |id: &str| ConversationSummary {
             conversation_id: id.into(),
             title: id.into(),
-            pinned: false,
-            is_agent_chat: false,
-            has_unread: false,
-            in_progress: false,
             timestamp_unix: 100,
-            bot_id: String::new(),
-            project_id: String::new(),
+            ..Default::default()
         };
         let _ = app.update(Message::ConversationsLoaded(Ok(ListConversationsResponse {
             conversations: vec![make_conv("c1")],

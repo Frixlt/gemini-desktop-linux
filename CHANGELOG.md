@@ -6,7 +6,11 @@ During release, `.github/workflows/release.yml` promotes `## [Unreleased]` to `#
 
 ## [Unreleased]
 
-<!-- Add user-facing changes in English under ### Highlights, ### Features, or ### Fixes & Polish. -->
+### Highlights
+
+- **Gemini 1.156.8.1774 Compatibility & Gemini Agent (Monothread)**: Updated `gemini-remote` to `AppVersion` `1.156.8.1774` and ported the newly launched Gemini Agent continuous conversation (`GetMonothreadConversation`, `is_agent_direct_message` field #61) along with Vega background agent task/run APIs (`ListVegaTasks`, `GetVegaTask`, `ListVegaTaskRuns`, `GetVegaTaskRun`, `ApplyVegaTaskAction`).
+- **Agent Tab in Desktop UI & CLI**: Added an **Agent** (`에이전트`) entry at the top of the `gemini-ui` sidebar to open and chat in the continuous Monothread conversation, with an expandable background Agent tasks panel (auto-enabled when the account's Vega facade is active) and a new `gemini-remote agent` CLI command.
+- **Computer Use `request_take_control` Tool**: Added the 26th granular CUA tool (`request_take_control` from `desktop_computer_use_agent.json`) with Linux desktop notification (`notify-send`) and fresh screenshot handoff for sensitive user steps (passwords, 2FA, CAPTCHA, payments).
 
 ## [v0.4.7] - 2026-12-15
 

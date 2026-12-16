@@ -119,6 +119,56 @@ func main() {
 			fatalf("데몬 비정상 종료: %v", err)
 		}
 
+	case "agent":
+		robinCli := robin.NewClient(cfg, authMgr, nil, nil)
+		jsonOut := len(os.Args) > 2 && os.Args[2] == "--json"
+		mono, monoErr := robinCli.GetMonothreadConversation(ctx, "", 10, "", true)
+		runs, runsErr := robinCli.ListVegaTaskRuns(ctx, "", 15, "", false)
+		tasks, tasksErr := robinCli.ListVegaTasks(ctx, false, 15, "")
+		if jsonOut {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			errStr := func(e error) string {
+				if e == nil {
+					return ""
+				}
+				return e.Error()
+			}
+			_ = enc.Encode(map[string]any{
+				"monothread": mono,
+				"runs":       runs,
+				"tasks":      tasks,
+				"errors": map[string]string{
+					"monothread": errStr(monoErr),
+					"runs":       errStr(runsErr),
+					"tasks":      errStr(tasksErr),
+				},
+			})
+			return
+		}
+		if monoErr != nil {
+			fmt.Printf("Monothread 조회 실패: %v\n", monoErr)
+		} else if mono != nil {
+			fmt.Printf("Monothread: conversation_id=%s turns=%d clusters=%d in_flight=%s\n",
+				mono.ConversationID, len(mono.Turns), len(mono.TopicClusters), mono.InFlightRequestID)
+		}
+		if runsErr != nil {
+			fmt.Printf("VegaTaskRuns 조회 실패: %v\n", runsErr)
+		} else if runs != nil {
+			fmt.Printf("에이전트 실행(Runs): %d건\n", len(runs.Runs))
+			for i, r := range runs.Runs {
+				fmt.Printf("  [%d] [%s] %s (run_id=%s, task_id=%s)\n", i+1, r.StateLabel, r.Title, r.RunID, r.TaskID)
+			}
+		}
+		if tasksErr != nil {
+			fmt.Printf("VegaTasks 조회 실패: %v\n", tasksErr)
+		} else if tasks != nil {
+			fmt.Printf("에이전트 태스크(Tasks): %d건\n", len(tasks.Tasks))
+			for i, t := range tasks.Tasks {
+				fmt.Printf("  [%d] [%s] %s (task_id=%s)\n", i+1, t.StatusLabel, t.Title, t.TaskID)
+			}
+		}
+
 	case "folders":
 		handleFolders(cfg, os.Args[2:])
 

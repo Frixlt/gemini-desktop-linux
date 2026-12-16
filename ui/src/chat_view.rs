@@ -92,6 +92,65 @@ impl App {
                 );
         }
 
+        if self.active_section == ActiveSection::Chat && self.active_conv_is_monothread {
+            header_row = header_row.push(
+                container(
+                    row![
+                        Icon::Sparkle.view(14.0, accent),
+                        text(t(loc, "에이전트"))
+                            .size(12.5)
+                            .font(font_medium())
+                            .color(accent),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                )
+                .padding([4, 10])
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(accent_soft)),
+                    border: Border {
+                        radius: 14.0.into(),
+                        width: 1.0,
+                        color: accent,
+                    },
+                    ..container::Style::default()
+                }),
+            );
+            if !self.agent_runs.is_empty() {
+                let runs_label = format!("{} ({})", t(loc, "에이전트 작업"), self.agent_runs.len());
+                let runs_open = self.agent_runs_open;
+                header_row = header_row.push(
+                    button(
+                        text(runs_label)
+                            .size(12.0)
+                            .font(font_medium())
+                            .color(if runs_open { accent } else { text_secondary }),
+                    )
+                    .on_press(Message::ToggleAgentRunsPanel)
+                    .padding([4, 10])
+                    .style(move |_, status| {
+                        let hovered = matches!(status, button::Status::Hovered);
+                        button::Style {
+                            background: Some(Background::Color(if runs_open {
+                                accent_soft
+                            } else if hovered {
+                                bg_hover
+                            } else {
+                                bg_composer
+                            })),
+                            text_color: if runs_open { accent } else { text_secondary },
+                            border: Border {
+                                radius: 14.0.into(),
+                                width: 1.0,
+                                color: if runs_open { accent } else { border_subtle },
+                            },
+                            ..button::Style::default()
+                        }
+                    }),
+                );
+            }
+        }
+
         // 기존 대화방에서는 우측 상단에 새로고침 아이콘 + `⋮` 대화 옵션 메뉴를,
         // 홈·섹션에서는 임시 채팅 아이콘을 배치한다.
         let in_active_conv = self.active_section == ActiveSection::Chat
@@ -213,6 +272,82 @@ impl App {
         let mut top_banners = column![].width(Fill);
         if self.is_main_content_loading() {
             top_banners = top_banners.push(crate::loading::top_bar(pal, self.loading_phase));
+        }
+
+        if self.active_section == ActiveSection::Chat
+            && self.active_conv_is_monothread
+            && self.agent_runs_open
+            && !self.agent_runs.is_empty()
+        {
+            let mut runs_col = column![].spacing(6).width(Fill);
+            for run in self.agent_runs.iter().take(6) {
+                let state_badge = match run.state_label.as_str() {
+                    "running" | "queued" => t(loc, "진행 중"),
+                    "needs_input" => t(loc, "확인 필요"),
+                    "completed" => t(loc, "완료"),
+                    "stopped" => t(loc, "중지"),
+                    other => other,
+                };
+                let subtitle = if !run.activity_text.is_empty() {
+                    run.activity_text.as_str()
+                } else {
+                    run.summary.as_str()
+                };
+                let mut r = row![
+                    text(format!("[{state_badge}]"))
+                        .size(11.5)
+                        .font(font_medium())
+                        .color(if run.state_label == "needs_input" {
+                            warning
+                        } else if run.state_label == "running" {
+                            accent
+                        } else {
+                            text_muted
+                        }),
+                    text(truncate_single_line(&run.title, 44))
+                        .size(12.5)
+                        .font(font_medium())
+                        .color(text_primary),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center);
+                if !subtitle.is_empty() {
+                    r = r.push(
+                        text(truncate_single_line(subtitle, 50))
+                            .size(11.5)
+                            .color(text_secondary),
+                    );
+                }
+                r = r.push(space::horizontal());
+                if matches!(run.state_label.as_str(), "running" | "queued" | "needs_input") {
+                    r = r.push(
+                        button(text(t(loc, "중지")).size(11.5).color(danger))
+                            .on_press(Message::ApplyAgentTaskAction {
+                                task_id: run.task_id.clone(),
+                                run_id: run.run_id.clone(),
+                                revision: run.revision,
+                                action: "stop_run".into(),
+                            })
+                            .padding([3, 8])
+                            .style(move |_, status| ghost_btn_style(status, bg_hover, danger, 8.0)),
+                    );
+                }
+                runs_col = runs_col.push(r);
+            }
+            top_banners = top_banners.push(
+                container(runs_col)
+                    .padding([10, 18])
+                    .width(Fill)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(bg_composer)),
+                        border: Border {
+                            width: 1.0,
+                            color: border_subtle,
+                            ..Border::default()
+                        },
+                        ..container::Style::default()
+                    }),
+            );
         }
 
         if self.file_hovering {

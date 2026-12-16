@@ -160,8 +160,11 @@ impl App {
         };
 
         let loc = self.locale;
-        let is_new_chat_active =
-            self.active_section == ActiveSection::Chat && self.active_conv_id.is_none();
+        let is_agent_active =
+            self.active_section == ActiveSection::Chat && self.active_conv_is_monothread;
+        let is_new_chat_active = self.active_section == ActiveSection::Chat
+            && self.active_conv_id.is_none()
+            && !self.active_conv_is_monothread;
 
         let new_chat_row = button(
             row![
@@ -224,6 +227,12 @@ impl App {
         });
 
         let nav_col = column![
+            nav_row(
+                Icon::Sparkle,
+                t(loc, "에이전트"),
+                is_agent_active,
+                Message::OpenAgentMonothread,
+            ),
             new_chat_row,
             nav_row(
                 Icon::Library,

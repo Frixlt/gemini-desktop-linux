@@ -118,11 +118,23 @@ var (
 		51: true, // request_timestamp_micros
 		52: true, // model_display_name (1.153)
 		53: true, // reply_context (1.153)
+		54: true, // m10n_turn_promo_token (1.156)
+		55: true, // minichat_v2_routing_decision (1.156)
 	}
 	knownClientSyncActionFields = map[uint32]bool{
 		1:  true, // RefreshConversation
-		21: true, // RefreshConversationsMetadata
+		2:  true, // RefreshConversationsMetadata
+		3:  true, // RemoveConversation
+		21: true, // RemyUpdateGoal / RefreshConversationsMetadata
 		25: true, // WakeUpForRemoteTool
 		27: true, // RefreshDeviceStatus
+		28: true, // RefreshSkills (1.156)
+		29: true, // RefreshSchedules (1.156)
+		37: true, // RemyShowTurnResponse (1.156)
+		38: true, // RefreshSpace (1.156)
+		39: true, // RemyGoalActivity (1.156)
+		40: true, // DesktopNotificationPush (1.156)
+		41: true, // ConnectConversation (1.156)
+		42: true, // UpdateMessageReaction (1.156)
 	}
 )

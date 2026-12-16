@@ -104,8 +104,10 @@ type ConversationSummary struct {
 	Title          string `json:"title"`
 	Pinned         bool   `json:"pinned"`
 	Hidden         bool   `json:"hidden,omitempty"`
-	IsAgentChat    bool   `json:"is_agent_chat,omitempty"`
-	HasUnread      bool   `json:"has_unread,omitempty"`
+	IsAgentChat      bool   `json:"is_agent_chat,omitempty"`
+	AgentChatStatus  int32  `json:"agent_chat_status,omitempty"`
+	ConversationType int32  `json:"conversation_type,omitempty"`
+	HasUnread        bool   `json:"has_unread,omitempty"`
 	InProgress     bool   `json:"in_progress,omitempty"`
 	TimestampUnix  int64  `json:"timestamp_unix"`
 	BotID          string `json:"bot_id,omitempty"`
@@ -225,8 +227,16 @@ func decodeConversation(data []byte) (ConversationSummary, error) {
 			if f.Varint != 0 {
 				c.IsAgentChat = true
 			}
+		case 17: // agent_chat_status (1.156)
+			if f.WireType == WireVarint {
+				c.AgentChatStatus = int32(f.Varint)
+			}
 		case 21:
 			c.ProjectID = string(f.Bytes)
+		case 22: // conversation_type (1.156)
+			if f.WireType == WireVarint {
+				c.ConversationType = int32(f.Varint)
+			}
 		}
 	}
 	return c, nil
@@ -1143,6 +1153,7 @@ type ChatQueryParams struct {
 	ModeVariantID        string           `json:"mode_variant_id,omitempty"`
 	SkipThinking         bool             `json:"skip_thinking,omitempty"`
 	AgentTask            bool             `json:"agent_task,omitempty"`
+	AgentDirectMessage   bool             `json:"agent_direct_message,omitempty"`
 	FeatureMode          int32            `json:"feature_mode,omitempty"`
 	PersonalIntelligence bool             `json:"personal_intelligence,omitempty"`
 	TargetDeviceID       string           `json:"target_device_id,omitempty"`
@@ -1221,6 +1232,9 @@ func EncodeProcessQueryFrames(metadata []byte, p ChatQueryParams) (frame1, frame
 	genReq.AppendInt32(48, p.ThinkingLevel)
 	if p.AgentTask {
 		genReq.AppendBool(49, true) // is_agent_chat
+	}
+	if p.AgentDirectMessage {
+		genReq.AppendBool(61, true) // is_agent_direct_message (1.156 Monothread Agent)
 	}
 	if strings.TrimSpace(p.TargetDeviceID) != "" {
 		rdt := NewBuilder()

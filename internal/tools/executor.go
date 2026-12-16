@@ -1756,6 +1756,30 @@ func (e *Executor) toolGranularCUA(ctx context.Context, name string, args map[st
 			out["saved_path"] = savePath
 		}
 		return out, attachments, uiState, nil
+
+	case "request_take_control":
+		kind := strings.TrimSpace(strArg(args, "kind", "Kind"))
+		if kind == "" {
+			kind = "other"
+		}
+		phase := strings.TrimSpace(strArg(args, "phase", "Phase"))
+		msg := fmt.Sprintf("Gemini requests user control (%s)", kind)
+		if phase != "" {
+			msg = fmt.Sprintf("%s: %s", msg, phase)
+		}
+		// 데스크톱 알림이 가능하면 사용자에게 즉시 알린다(실패해도 무시).
+		_ = exec.CommandContext(ctx, "notify-send", "Gemini Computer Use", msg).Run()
+		var attachments []scotty.BlobAttachment
+		if imgBytes, mimeType, err := cua.CaptureScreenshotBytes(ctx, ""); err == nil {
+			attachments = e.uploadCUAScreenshot(ctx, imgBytes, mimeType)
+		}
+		uiState := cua.CollectUIState(ctx)
+		return map[string]any{
+			"status":  "user_control_requested",
+			"kind":    kind,
+			"phase":   phase,
+			"message": "Notified user on Linux desktop to complete the sensitive step directly.",
+		}, attachments, uiState, nil
 	}
 
 	code, err := cua.BuildGranularActionScript(name, args)
