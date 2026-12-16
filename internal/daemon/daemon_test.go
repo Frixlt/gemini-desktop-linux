@@ -565,3 +565,222 @@ func TestEnsureProactiveSessionStartsOnceAndReuses(t *testing.T) {
 		t.Fatal("원격 제어 비활성 상태에서는 선제 세션을 거부해야 합니다")
 	}
 }
+
+func TestDefaultPeriodicIntervals(t *testing.T) {
+	d := &Daemon{}
+	if got := d.getRegisterInterval(); got != 5*time.Minute {
+		t.Fatalf("기본 RegisterDevice 주기 불일치: got=%v want=%v", got, 5*time.Minute)
+	}
+	if defaultRegisterInterval != 5*time.Minute {
+		t.Fatalf("defaultRegisterInterval 불일치: got=%v want=%v", defaultRegisterInterval, 5*time.Minute)
+	}
+	if got := d.getPresenceInterval(); got != 2*time.Minute {
+		t.Fatalf("기본 ReportClientPresence 주기 불일치: got=%v want=%v", got, 2*time.Minute)
+	}
+}
+
+func TestPeriodicRegisterEmitsSyncEventAndSkipsWhenDisabled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	cfg := &config.Config{}
+	cfg.SetRemoteEnabled(true)
+
+	var regCalls atomic.Int32
+	d := &Daemon{
+		cfg:              cfg,
+		registerInterval: 15 * time.Millisecond,
+		subscribers:      make(map[chan robin.ToolExecEvent]struct{}),
+		registerDeviceFn: func(ctx context.Context) (*proto.RegisterDeviceResult, error) {
+			regCalls.Add(1)
+			return &proto.RegisterDeviceResult{TargetSurface: 1}, nil
+		},
+	}
+
+	evCh, unsub := d.SubscribeRemoteEvents()
+	defer unsub()
+
+	done := make(chan struct{})
+	go func() {
+		d.runRegisterLoop(ctx)
+		close(done)
+	}()
+
+	deadline := time.After(time.Second)
+	gotSyncEvent := false
+	for !gotSyncEvent {
+		select {
+		case ev := <-evCh:
+			if ev.Phase == "status_changed" && ev.ToolName == "register_sync" {
+				gotSyncEvent = true
+			}
+		case <-deadline:
+			t.Fatal("주기적 RegisterDevice 성공 후 register_sync 상태 이벤트가 발행되지 않았습니다")
+		}
+	}
+	if d.RemoteStatus().LastSyncUnix == 0 {
+		t.Fatal("주기적 RegisterDevice 성공 후 LastSyncUnix가 갱신되어야 합니다")
+	}
+
+	// 원격 제어 비활성화 후에는 추가 재등록이 호출되지 않아야 한다.
+	d.cfgMu.Lock()
+	d.cfg.SetRemoteEnabled(false)
+	d.cfgMu.Unlock()
+	time.Sleep(25 * time.Millisecond)
+	countAfterDisable := regCalls.Load()
+	time.Sleep(50 * time.Millisecond)
+	if got := regCalls.Load(); got != countAfterDisable {
+		t.Fatalf("원격 제어 비활성 상태에서 주기적 RegisterDevice가 호출되었습니다: before=%d after=%d", countAfterDisable, got)
+	}
+
+	cancel()
+	<-done
+}
+
+func TestPeriodicRegisterSkipsDuringInitialBackoff(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	cfg := &config.Config{}
+	cfg.SetRemoteEnabled(true)
+
+	var regCalls atomic.Int32
+	var allowSuccess atomic.Bool
+	firstAttemptSeen := make(chan struct{})
+	var firstOnce sync.Once
+
+	d := &Daemon{
+		cfg:                cfg,
+		initialRetryDelays: []time.Duration{200 * time.Millisecond},
+		registerInterval:   15 * time.Millisecond,
+		subscribers:        make(map[chan robin.ToolExecEvent]struct{}),
+		registerDeviceFn: func(ctx context.Context) (*proto.RegisterDeviceResult, error) {
+			regCalls.Add(1)
+			firstOnce.Do(func() { close(firstAttemptSeen) })
+			if !allowSuccess.Load() {
+				return nil, errors.New("offline")
+			}
+			return &proto.RegisterDeviceResult{TargetSurface: 1}, nil
+		},
+		reportPresenceFn: func(ctx context.Context) error {
+			return nil
+		},
+	}
+
+	d.initialRegistering.Store(true)
+	backoffDone := make(chan struct{})
+	go func() {
+		d.registerWithBackoff(ctx)
+		close(backoffDone)
+	}()
+
+	loopDone := make(chan struct{})
+	go func() {
+		d.runRegisterLoop(ctx)
+		close(loopDone)
+	}()
+
+	<-firstAttemptSeen
+	// 초기 백오프 대기(200ms) 동안 registerTicker(15ms)가 여러 번 발화해도 중복 호출되지 않아야 한다.
+	time.Sleep(75 * time.Millisecond)
+	if got := regCalls.Load(); got != 1 {
+		t.Fatalf("초기 백오프 진행 중 registerTicker가 중복 RegisterDevice를 호출했습니다: got=%d want=1", got)
+	}
+
+	// 초기 등록이 성공해 종료되면 이후 주기적 재등록이 정상 재개되어야 한다.
+	allowSuccess.Store(true)
+	select {
+	case <-backoffDone:
+	case <-time.After(time.Second):
+		t.Fatal("registerWithBackoff가 성공 후 종료되지 않았습니다")
+	}
+
+	countAfterBackoff := regCalls.Load()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if regCalls.Load() > countAfterBackoff {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if regCalls.Load() <= countAfterBackoff {
+		t.Fatal("초기 백오프 종료 후 주기적 RegisterDevice가 재개되지 않았습니다")
+	}
+
+	cancel()
+	<-loopDone
+}
+
+func TestSlowRegisterDoesNotBlockPresenceLoop(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	cfg := &config.Config{}
+	cfg.SetRemoteEnabled(true)
+
+	registerStarted := make(chan struct{})
+	releaseRegister := make(chan struct{})
+	var regCalls atomic.Int32
+	var presenceCalls atomic.Int32
+	var startOnce sync.Once
+
+	d := &Daemon{
+		cfg:              cfg,
+		presenceInterval: 15 * time.Millisecond,
+		registerInterval: 15 * time.Millisecond,
+		subscribers:      make(map[chan robin.ToolExecEvent]struct{}),
+		registerDeviceFn: func(ctx context.Context) (*proto.RegisterDeviceResult, error) {
+			regCalls.Add(1)
+			startOnce.Do(func() { close(registerStarted) })
+			select {
+			case <-releaseRegister:
+				return &proto.RegisterDeviceResult{TargetSurface: 1}, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		},
+		reportPresenceFn: func(ctx context.Context) error {
+			presenceCalls.Add(1)
+			return nil
+		},
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		d.runPresenceLoop(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		d.runRegisterLoop(ctx)
+	}()
+
+	select {
+	case <-registerStarted:
+	case <-time.After(time.Second):
+		t.Fatal("주기적 RegisterDevice가 시작되지 않았습니다")
+	}
+
+	// RegisterDevice가 블로킹된 상태에서도 Presence 루프는 계속 실행되어야 한다.
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if presenceCalls.Load() >= 3 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := presenceCalls.Load(); got < 3 {
+		t.Fatalf("지연된 RegisterDevice가 Presence 루프를 블로킹했습니다: presenceCalls=%d", got)
+	}
+
+	// RegisterDevice가 진행 중일 때 동시 중복 호출이 발생하지 않아야 한다.
+	d.runPeriodicRegisterOnce(ctx)
+	if got := regCalls.Load(); got != 1 {
+		t.Fatalf("진행 중인 주기적 RegisterDevice에 중복 호출이 발생했습니다: got=%d want=1", got)
+	}
+
+	close(releaseRegister)
+	cancel()
+	wg.Wait()
+}

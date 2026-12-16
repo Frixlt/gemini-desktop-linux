@@ -6,7 +6,9 @@ During release, `.github/workflows/release.yml` promotes `## [Unreleased]` to `#
 
 ## [Unreleased]
 
-<!-- Add user-facing changes in English under ### Highlights, ### Features, or ### Fixes & Polish. -->
+### Fixes
+
+- **Keep Remote Device Online Past 15 Minutes (#2)**: Shortened the periodic `RegisterDevice` heartbeat interval in `gemini-remote` from 30 minutes to 5 minutes so Gemini's device picker (which tracks `LastRegisteredTime`) keeps the Linux device online between turns. Also decoupled periodic re-registration from the 2-minute `ReportClientPresence` loop, prevented overlapping calls during initial startup backoff, emitted `register_sync` status events on periodic syncs, and added regression tests.
 
 ## [v0.5.0] - 2026-12-16
 

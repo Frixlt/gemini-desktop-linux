@@ -38,9 +38,14 @@ type Daemon struct {
 	unregisterDeviceFn   func(ctx context.Context) error
 	reportPresenceFn     func(ctx context.Context) error
 	initialRetryDelays   []time.Duration
+	presenceInterval     time.Duration
+	registerInterval     time.Duration
 	hintRecoveryDelay    time.Duration
 	hintRecoveryMinIdle  time.Duration
 	hintRecoveryCooldown time.Duration
+
+	initialRegistering  atomic.Bool
+	periodicRegInFlight atomic.Bool
 
 	cfgMu          sync.RWMutex
 	serveCtxMu     sync.RWMutex
@@ -173,7 +178,29 @@ func (d *Daemon) doReportPresence(ctx context.Context) error {
 	return d.robinCli.ReportClientPresence(ctx)
 }
 
+const (
+	defaultPresenceInterval = 2 * time.Minute
+	defaultRegisterInterval = 5 * time.Minute
+)
+
+func (d *Daemon) getPresenceInterval() time.Duration {
+	if d.presenceInterval > 0 {
+		return d.presenceInterval
+	}
+	return defaultPresenceInterval
+}
+
+func (d *Daemon) getRegisterInterval() time.Duration {
+	if d.registerInterval > 0 {
+		return d.registerInterval
+	}
+	return defaultRegisterInterval
+}
+
 func (d *Daemon) registerWithBackoff(ctx context.Context) {
+	d.initialRegistering.Store(true)
+	defer d.initialRegistering.Store(false)
+
 	delays := d.initialRetryDelays
 	if len(delays) == 0 {
 		delays = []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 60 * time.Second}
@@ -221,6 +248,72 @@ func (d *Daemon) registerWithBackoff(ctx context.Context) {
 	}
 }
 
+func (d *Daemon) runPresenceLoop(ctx context.Context) {
+	presenceTicker := time.NewTicker(d.getPresenceInterval())
+	defer presenceTicker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-presenceTicker.C:
+			d.cfgMu.RLock()
+			enabled := d.cfg.IsRemoteEnabled()
+			d.cfgMu.RUnlock()
+			if !enabled {
+				continue
+			}
+			if err := d.doReportPresence(ctx); err != nil && ctx.Err() == nil {
+				fmt.Printf("[daemon] ReportClientPresence 경고: %v\n", err)
+			}
+		}
+	}
+}
+
+func (d *Daemon) runPeriodicRegisterOnce(ctx context.Context) {
+	if d.initialRegistering.Load() {
+		return
+	}
+	d.cfgMu.RLock()
+	enabled := d.cfg.IsRemoteEnabled()
+	d.cfgMu.RUnlock()
+	if !enabled {
+		return
+	}
+	if !d.periodicRegInFlight.CompareAndSwap(false, true) {
+		return
+	}
+	defer d.periodicRegInFlight.Store(false)
+
+	if _, err := d.doRegisterDevice(ctx); err != nil {
+		if ctx.Err() == nil {
+			fmt.Printf("[daemon] 주기적 RegisterDevice 경고: %v\n", err)
+		}
+		return
+	}
+	d.markSynced()
+	d.notifyStatusChanged("register_sync")
+}
+
+func (d *Daemon) runRegisterLoop(ctx context.Context) {
+	registerTicker := time.NewTicker(d.getRegisterInterval())
+	defer registerTicker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-registerTicker.C:
+			d.runPeriodicRegisterOnce(ctx)
+		}
+	}
+}
+
+func (d *Daemon) startPeriodicLoops(ctx context.Context) {
+	go d.runPresenceLoop(ctx)
+	go d.runRegisterLoop(ctx)
+}
+
 // Serve는 데몬 메인 루프를 실행한다.
 func (d *Daemon) Serve(ctx context.Context) error {
 	defer d.Close()
@@ -242,47 +335,14 @@ func (d *Daemon) Serve(ctx context.Context) error {
 	}
 
 	if d.cfg.IsRemoteEnabled() {
+		d.initialRegistering.Store(true)
 		go d.registerWithBackoff(ctx)
 	} else {
 		fmt.Printf("[daemon] 원격 제어 비활성화 상태로 시작 (기기 등록 대기)\n")
 	}
 
-	// 주기적 Presence 보고 및 재등록 루프
-	go func() {
-		presenceTicker := time.NewTicker(2 * time.Minute)
-		registerTicker := time.NewTicker(5 * time.Minute)
-		defer presenceTicker.Stop()
-		defer registerTicker.Stop()
-
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-presenceTicker.C:
-				d.cfgMu.RLock()
-				enabled := d.cfg.IsRemoteEnabled()
-				d.cfgMu.RUnlock()
-				if !enabled {
-					continue
-				}
-				if err := d.doReportPresence(ctx); err != nil {
-					fmt.Printf("[daemon] ReportClientPresence 경고: %v\n", err)
-				}
-			case <-registerTicker.C:
-				d.cfgMu.RLock()
-				enabled := d.cfg.IsRemoteEnabled()
-				d.cfgMu.RUnlock()
-				if !enabled {
-					continue
-				}
-				if _, err := d.doRegisterDevice(ctx); err != nil {
-					fmt.Printf("[daemon] 주기적 RegisterDevice 경고: %v\n", err)
-				} else {
-					d.markSynced()
-				}
-			}
-		}
-	}()
+	// 주기적 Presence 보고 및 재등록 루프 (서로 블로킹하지 않도록 독립 고루틴으로 실행)
+	d.startPeriodicLoops(ctx)
 
 	// Punctual WebChannel 실시간 감시 루프
 	return d.watcher.Run(ctx, d.handleWakeUpEvent)
