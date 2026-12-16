@@ -796,6 +796,56 @@ func TestHandleEnsureRemoteSession(t *testing.T) {
 	}
 }
 
+func TestHandleChatStreamMonothreadAutoAttachesLocalDevice(t *testing.T) {
+	var capturedBody []byte
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(req.URL.Path, robin.PathProcessQuery) {
+			capturedBody, _ = io.ReadAll(req.Body)
+			frame := buildProcessQueryGRPCFrame("c_mono_1", "r_1", "rc_1", "확인 완료", "", true)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/grpc"}},
+				Body:       io.NopCloser(bytes.NewReader(robin.FrameGRPC(frame))),
+				Trailer:    http.Header{"Grpc-Status": []string{"0"}},
+			}, nil
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/grpc"}},
+			Body:       io.NopCloser(bytes.NewReader(robin.FrameGRPC(nil))),
+			Trailer:    http.Header{"Grpc-Status": []string{"0"}},
+		}, nil
+	})
+	cli := newTestRobinClient(t, rt, nil)
+	srv := NewServer(&config.Config{
+		DeviceID:   "TEST-DEV-SSE",
+		DeviceName: "TestLinux",
+	}, cli, filepath.Join(t.TempDir(), "s.sock"))
+	ctrl := &fakeRemoteController{ch: make(chan robin.ToolExecEvent, 2)}
+	srv.SetRemoteController(ctrl)
+
+	req := httptest.NewRequest(
+		http.MethodPost,
+		"/v1/chat/stream",
+		strings.NewReader(`{"text":"로컬 테스트","conversation_id":"c_mono_1","agent_direct_message":true}`),
+	)
+	rec := httptest.NewRecorder()
+	srv.httpSrv.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("상태 코드 불일치: got=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	ctrl.mu.Lock()
+	gotKeys := append([]string(nil), ctrl.ensuredKeys...)
+	ctrl.mu.Unlock()
+	if len(gotKeys) != 1 || gotKeys[0] != "c_mono_1" {
+		t.Fatalf("Monothread 선제 로컬 세션 연결 누락: %+v", gotKeys)
+	}
+	if !bytes.Contains(capturedBody, []byte("TEST-DEV-SSE")) {
+		t.Fatalf("ProcessQuery 요청에 remote_device_target(TEST-DEV-SSE)이 포함되지 않았습니다")
+	}
+}
+
 func TestHandleRemoteEventsSSEInitialStatusAndLiveTool(t *testing.T) {
 	srv := NewServer(&config.Config{DeviceID: "DEV-REMOTE"}, nil, filepath.Join(t.TempDir(), "s.sock"))
 	ctrl := &fakeRemoteController{

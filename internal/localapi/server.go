@@ -1156,6 +1156,20 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 		return nil
 	}
 
+	// Monothread(agent_direct_message) 요청은 에이전트 모드로 취급하고,
+	// 대상 기기가 비어 있으면 원격 제어가 활성화된 로컬 PC를 기본 대상으로 연결한다.
+	if params.AgentDirectMessage {
+		params.AgentTask = true
+		if strings.TrimSpace(params.TargetDeviceID) == "" &&
+			s.cfg.IsRemoteEnabled() &&
+			strings.TrimSpace(s.cfg.DeviceID) != "" {
+			params.TargetDeviceID = s.cfg.DeviceID
+			if strings.TrimSpace(params.TargetDeviceName) == "" {
+				params.TargetDeviceName = s.cfg.DeviceName
+			}
+		}
+	}
+
 	// 이 PC를 대상으로 한 에이전트 작업이면 로컬 세션 모드(TargetIsLocalSession=true)로 전환하고
 	// Punctual 깨우기 대신 데몬의 ExecuteRemoteTools 스트림을 선제 연결한다.
 	proactiveLocal := false

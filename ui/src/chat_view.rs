@@ -1222,8 +1222,8 @@ impl App {
             toolbar = toolbar.push(feature_chip);
         }
 
-        // 원본 대화방과 동일하게 `+`와 `화면 공유`만 유지하고, 태스크 모드일 때만 대상 기기 칩을 표시한다.
-        if self.composer_mode == ComposerMode::Task {
+        // 태스크 모드이거나 에이전트(Monothread) 탭일 때 대상 기기 칩을 표시해 PC 연동을 확인·전환할 수 있게 한다.
+        if self.composer_mode == ComposerMode::Task || self.active_conv_is_monothread {
             let selected_dev = self.selected_target_device();
             let (dev_label, dev_online) = if let Some(dev) = selected_dev {
                 let is_local = !self.remote_status.device_id.is_empty()

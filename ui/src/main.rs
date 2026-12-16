@@ -5233,7 +5233,9 @@ impl App {
         };
 
         let is_task = self.composer_mode == ComposerMode::Task;
-        let target_dev = if is_task {
+        let use_remote_device =
+            is_task || self.active_conv_is_monothread || self.active_conv_is_agent;
+        let target_dev = if use_remote_device {
             self.selected_target_device()
         } else {
             None
@@ -5293,7 +5295,7 @@ impl App {
             thinking_level,
             feature_mode,
             personal_intelligence: self.personal_intelligence,
-            agent_task: is_task || self.active_conv_is_agent,
+            agent_task: use_remote_device,
             agent_direct_message: self.active_conv_is_monothread,
             target_device_id,
             target_device_name,
