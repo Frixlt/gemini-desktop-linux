@@ -6,6 +6,10 @@ During release, `.github/workflows/release.yml` promotes `## [Unreleased]` to `#
 
 ## [Unreleased]
 
+<!-- Add user-facing changes in English under ### Highlights, ### Features, or ### Fixes & Polish. -->
+
+## [v0.5.0] - 2026-12-16
+
 ### Highlights
 
 - **Gemini 1.156.8.1774 Compatibility & Gemini Agent (Monothread)**: Updated `gemini-remote` to `AppVersion` `1.156.8.1774` and ported the newly launched Gemini Agent continuous conversation (`GetMonothreadConversation`, `is_agent_direct_message` field #61) along with Vega background agent task/run APIs (`ListVegaTasks`, `GetVegaTask`, `ListVegaTaskRuns`, `GetVegaTaskRun`, `ApplyVegaTaskAction`).
