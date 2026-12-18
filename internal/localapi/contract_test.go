@@ -15,6 +15,7 @@ import (
 // 필드명이 변경되거나 누락되면 빌드 단계에서 즉시 회귀를 탐지한다.
 func TestLocalAPIContractForRustIPC(t *testing.T) {
 	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
 	st := &WorkspaceStore{
 		dir:           dir,
 		runningScheds: make(map[string]bool),
