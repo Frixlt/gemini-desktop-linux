@@ -626,6 +626,13 @@ pub(crate) struct App {
 
     pub(crate) error_banner: Option<String>,
     pub(crate) toast: Option<(String, u8)>,
+
+    // macOS RobinService Terms of Service 동의 모달
+    pub(crate) tos_modal_open: bool,
+    pub(crate) tos_loading: bool,
+    pub(crate) tos_accepting: bool,
+    pub(crate) tos_data: Option<ipc::TermsOfServiceResponse>,
+    pub(crate) tos_error: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -651,6 +658,11 @@ pub(crate) enum Message {
     RemoteStatusLoaded(Result<RemoteStatusSnapshot, String>),
     RemoteEventReceived(RemoteEvent),
     ConversationsLoaded(Result<ListConversationsResponse, String>),
+    TosLoaded(Result<ipc::TermsOfServiceResponse, String>),
+    ReloadTos,
+    AcceptTos,
+    TosAccepted(Result<(), String>),
+    DismissTosModal,
     LoadMoreConversations,
     MoreConversationsLoaded(u64, Result<ListConversationsResponse, String>),
     NotebooksLoaded(Result<NotebooksResponse, String>),
@@ -1099,6 +1111,11 @@ impl App {
             tray_tx: None,
             error_banner: None,
             toast: None,
+            tos_modal_open: false,
+            tos_loading: false,
+            tos_accepting: false,
+            tos_data: None,
+            tos_error: None,
         };
 
         let init = Task::batch([
@@ -1700,6 +1717,17 @@ impl App {
                 .or_else(|| self.cached_remote_devices.first())
                 .map(|d| d.device_id.clone());
         }
+    }
+
+    fn trigger_tos_modal(&mut self) -> Task<Message> {
+        self.error_banner = None;
+        self.tos_modal_open = true;
+        self.tos_error = None;
+        if !self.tos_loading && self.tos_data.is_none() {
+            self.tos_loading = true;
+            return Task::perform(ipc::get_terms_of_service(), Message::TosLoaded);
+        }
+        Task::none()
     }
 
     fn reload_conversations(&mut self) -> Task<Message> {
@@ -3137,6 +3165,9 @@ impl App {
             Message::ConversationsLoaded(Err(e)) => {
                 self.conversations_loading = false;
                 self.loading_more_conversations = false;
+                if ipc::is_tos_required_error(&e) {
+                    return self.trigger_tos_modal();
+                }
                 self.error_banner = Some(format!(
                     "{}: {e}",
                     pick(
@@ -3147,6 +3178,59 @@ impl App {
                         "加载对话列表失败",
                     )
                 ));
+                Task::none()
+            }
+            Message::TosLoaded(Ok(res)) => {
+                self.tos_loading = false;
+                self.tos_data = Some(res);
+                self.tos_error = None;
+                Task::none()
+            }
+            Message::TosLoaded(Err(e)) => {
+                self.tos_loading = false;
+                self.tos_error = Some(e);
+                Task::none()
+            }
+            Message::ReloadTos => {
+                if self.tos_loading {
+                    return Task::none();
+                }
+                self.tos_loading = true;
+                self.tos_error = None;
+                Task::perform(ipc::get_terms_of_service(), Message::TosLoaded)
+            }
+            Message::AcceptTos => {
+                if self.tos_accepting {
+                    return Task::none();
+                }
+                self.tos_accepting = true;
+                self.tos_error = None;
+                let (ver, ver_no) = self
+                    .tos_data
+                    .as_ref()
+                    .map(|d| (d.tos_version, d.tos_version_no))
+                    .unwrap_or((0, 0));
+                Task::perform(
+                    ipc::accept_terms_of_service(ver, ver_no),
+                    Message::TosAccepted,
+                )
+            }
+            Message::TosAccepted(Ok(())) => {
+                self.tos_accepting = false;
+                self.tos_modal_open = false;
+                self.tos_error = None;
+                self.error_banner = None;
+                self.reload_conversations()
+            }
+            Message::TosAccepted(Err(e)) => {
+                self.tos_accepting = false;
+                self.tos_error = Some(format!("{}: {e}", t(self.locale, "이용약관 동의 실패")));
+                Task::none()
+            }
+            Message::DismissTosModal => {
+                if !self.tos_accepting {
+                    self.tos_modal_open = false;
+                }
                 Task::none()
             }
             Message::LoadMoreConversations => {
@@ -3186,6 +3270,9 @@ impl App {
                     return Task::none();
                 }
                 self.loading_more_conversations = false;
+                if ipc::is_tos_required_error(&e) {
+                    return self.trigger_tos_modal();
+                }
                 self.error_banner = Some(format!(
                     "{}: {e}",
                     pick(
@@ -5043,6 +5130,9 @@ impl App {
                         self.stream_abort_handle = None;
                         self.stream_had_attachments = false;
                         self.cleanup_stream_temp_files();
+                        if ipc::is_tos_required_error(&err) {
+                            return self.trigger_tos_modal();
+                        }
                         self.error_banner = Some(format!(
                             "{}: {err}",
                             pick(
@@ -5675,7 +5765,9 @@ impl App {
             .into();
 
         let mut root_stack = stack![base].width(Fill).height(Fill);
-        if let Some(debug_idx) = self.debug_info_msg_idx {
+        if self.tos_modal_open {
+            root_stack = root_stack.push(self.view_tos_modal());
+        } else if let Some(debug_idx) = self.debug_info_msg_idx {
             root_stack = root_stack.push(self.view_debug_info_modal(debug_idx));
         } else if let Some(preview) = &self.canvas_preview {
             root_stack = root_stack.push(self.view_canvas_preview_modal(preview));

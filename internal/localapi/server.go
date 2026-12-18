@@ -77,6 +77,8 @@ func NewServer(cfg *config.Config, robinCli *robin.Client, sockPath string) *Ser
 	mux.HandleFunc("GET /v1/preferences", s.handleGetPreferences)
 	mux.HandleFunc("PATCH /v1/preferences", s.handlePatchPreferences)
 	mux.HandleFunc("GET /v1/models", s.handleGetModels)
+	mux.HandleFunc("GET /v1/tos", s.handleGetTermsOfService)
+	mux.HandleFunc("POST /v1/tos/accept", s.handleAcceptTermsOfService)
 	mux.HandleFunc("GET /v1/bots", s.handleListBots)
 	mux.HandleFunc("GET /v1/devices", s.handleListDevices)
 	mux.HandleFunc("GET /v1/remote/status", s.handleGetRemoteStatus)
@@ -206,6 +208,14 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func writeError(w http.ResponseWriter, status int, err error) {
+	if robin.IsTermsOfServiceRequiredError(err) {
+		writeJSON(w, status, map[string]any{
+			"error":       err.Error(),
+			"code":        "TOS_REQUIRED",
+			"grpc_status": 9,
+		})
+		return
+	}
 	writeJSON(w, status, map[string]string{"error": err.Error()})
 }
 

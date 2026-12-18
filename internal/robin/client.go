@@ -391,6 +391,7 @@ func isIdempotentReadRPC(rpcPath string) bool {
 		PathSearchConversations,
 		PathListBots,
 		PathGetUserStatus,
+		PathGetTermsOfServiceVersion,
 		PathListDevices,
 		PathListGeminiNotebooks,
 		PathListRemySchedules,

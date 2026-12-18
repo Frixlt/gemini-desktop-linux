@@ -1353,6 +1353,40 @@ fn lookup(ko: &str) -> Option<(&'static str, &'static str, &'static str)> {
             "操作智能体任务失败",
         ),
         "중지" => ("Stop", "停止", "停止"),
+        "Gemini 이용약관" => ("Gemini Terms of Service", "Gemini 利用規約", "Gemini 服务条款"),
+        "계속하려면 macOS용 Gemini 이용약관에 동의해 주세요." => (
+            "Please review and accept the Terms of Service for Gemini to continue.",
+            "続行するには、Gemini の利用規約を確認して同意してください。",
+            "请查看并接受 Gemini 服务条款以继续使用。",
+        ),
+        "이용약관을 불러오는 중..." => (
+            "Loading Terms of Service...",
+            "利用規約を読み込んでいます...",
+            "正在加载服务条款...",
+        ),
+        "동의" => ("Accept", "同意する", "接受"),
+        "동의 처리 중..." => ("Accepting...", "同意を送信中...", "正在提交..."),
+        "이용약관 동의 실패" => (
+            "Failed to accept Terms of Service",
+            "利用規約への同意に失敗しました",
+            "接受服务条款失败",
+        ),
+        "Google 서비스 약관" => ("Google Terms of Service", "Google 利用規約", "Google 服务条款"),
+        "생성형 AI 금지된 사용 정책" => (
+            "Generative AI Prohibited Use Policy",
+            "生成 AI の使用禁止に関するポリシー",
+            "生成式 AI 使用限制政策",
+        ),
+        "Gemini 앱 개인정보처리방침 안내" => (
+            "Gemini Apps Privacy Notice",
+            "Gemini アプリ プライバシーに関するお知らせ",
+            "Gemini 应用隐私权声明",
+        ),
+        "Gemini는 AI이며 사람에 관한 정보를 포함해 실수를 할 수 있습니다. 대화 내용과 관련 데이터는 설정에 따라 서비스 개선 및 모델 학습에 사용될 수 있습니다. 아래 이용약관과 개인정보처리방침을 확인한 뒤 동의해 주세요." => (
+            "Gemini is AI and can make mistakes, including about people. Depending on your settings, your chats and related data may be saved in Gemini History and used to improve Google services and train generative AI models. Review the Google Terms of Service, Generative AI Prohibited Use Policy, and Gemini Apps Privacy Notice below before continuing.",
+            "Gemini は AI であり、人物に関する情報を含め不正確な情報を表示することがあります。設定に応じて、チャットと関連データは履歴に保存され、Google サービスの改善や生成 AI モデルのトレーニングに使用される場合があります。続行する前に以下の規約とプライバシーに関するお知らせをご確認ください。",
+            "Gemini 是人工智能，可能会出错（包括关于人物的信息）。根据您的设置，您的对话及相关数据可能会保存到历史记录中，并用于改进 Google 服务和训练生成式 AI 模型。继续之前，请先查看以下服务条款和隐私权声明。",
+        ),
 
         _ => return None,
     };

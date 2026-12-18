@@ -1215,6 +1215,68 @@ pub async fn remove_remote_folder(path: String) -> Result<RemoteStatusSnapshot, 
     request_json("DELETE", "/v1/remote/folders", Some(&body)).await
 }
 
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct TosSection {
+    #[serde(default)]
+    pub heading: String,
+    #[serde(default)]
+    pub paragraphs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct TosData {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub title_paragraph: String,
+    #[serde(default)]
+    pub sections: Vec<TosSection>,
+    #[serde(default)]
+    pub short_form_tos_text: String,
+    #[serde(default)]
+    pub robin_privacy_url: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct TermsOfServiceResponse {
+    #[serde(default)]
+    pub tos_version: i32,
+    #[serde(default)]
+    pub tos_version_no: i64,
+    #[serde(default)]
+    pub tos_data: Option<TosData>,
+}
+
+#[derive(Debug, Serialize)]
+struct AcceptTosRequest {
+    tos_version: i32,
+    tos_version_no: i64,
+}
+
+/// Returns true when an API/gRPC error indicates macOS RobinService status=9
+/// (FAILED_PRECONDITION: Terms of Service must be accepted before proceeding).
+pub fn is_tos_required_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("before proceeding, please accept our terms of service")
+        || lower.contains("tos_out_of_date")
+        || (lower.contains("status=9") && lower.contains("terms of service"))
+}
+
+pub async fn get_terms_of_service() -> Result<TermsOfServiceResponse, String> {
+    request_json("GET", "/v1/tos", None).await
+}
+
+pub async fn accept_terms_of_service(tos_version: i32, tos_version_no: i64) -> Result<(), String> {
+    let body = serde_json::to_vec(&AcceptTosRequest {
+        tos_version,
+        tos_version_no,
+    })
+    .map_err(|e| format!("JSON 직렬화 실패: {e}"))?;
+    let _: serde_json::Value = request_json("POST", "/v1/tos/accept", Some(&body)).await?;
+    Ok(())
+}
+
 pub async fn list_conversations(page_size: usize) -> Result<ListConversationsResponse, String> {
     request_json(
         "GET",
@@ -2472,5 +2534,29 @@ mod tests {
         };
         let encoded = serde_json::to_string(&req).expect("ChatStreamRequest 직렬화");
         assert!(encoded.contains("\"agent_direct_message\":true"));
+    }
+
+    #[test]
+    fn tos_required_error_detection_and_response_parse() {
+        assert!(is_tos_required_error(
+            "gRPC 오류 (status=9, msg=Before proceeding, please accept our terms of service.)"
+        ));
+        assert!(is_tos_required_error(
+            "status=9 (FAILED_PRECONDITION), msg=Before proceeding, please accept our terms of service."
+        ));
+        assert!(!is_tos_required_error(
+            "gRPC 오류 (status=13, msg=Dependency RPC failed)"
+        ));
+
+        let parsed: TermsOfServiceResponse = serde_json::from_str(
+            r#"{"tos_version":9,"tos_version_no":9,"tos_data":{"title":"Welcome to Gemini","title_paragraph":"Intro","sections":[{"heading":"Section 1","paragraphs":["P1","P2"]}],"short_form_tos_text":"Footer","robin_privacy_url":"https://support.google.com/gemini?p=privacy_notice"}}"#,
+        )
+        .expect("TermsOfServiceResponse 역직렬화");
+        assert_eq!(parsed.tos_version, 9);
+        assert_eq!(parsed.tos_version_no, 9);
+        let td = parsed.tos_data.expect("tos_data");
+        assert_eq!(td.title, "Welcome to Gemini");
+        assert_eq!(td.sections.len(), 1);
+        assert_eq!(td.sections[0].paragraphs.len(), 2);
     }
 }
