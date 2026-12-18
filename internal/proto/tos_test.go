@@ -16,7 +16,7 @@ func TestEncodeGetTermsOfServiceVersionRequest(t *testing.T) {
 	var gotLang string
 	var gotMeta []byte
 	for _, f := range fields {
-		switch f.Number {
+		switch f.Num {
 		case 1:
 			gotLang = f.String()
 		case 2:
@@ -86,7 +86,7 @@ func TestEncodeAcceptTermsOfServiceRequest(t *testing.T) {
 	}
 	seen := map[uint32]Field{}
 	for _, f := range fields {
-		seen[f.Number] = f
+		seen[f.Num] = f
 	}
 	if seen[1].Varint != 9 {
 		t.Fatalf("tos_version = %d, want 9", seen[1].Varint)

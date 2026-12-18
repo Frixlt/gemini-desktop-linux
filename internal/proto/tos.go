@@ -84,7 +84,7 @@ func DecodeGetTermsOfServiceVersionResponse(data []byte) (*TermsOfServiceVersion
 	}
 	res := &TermsOfServiceVersionResult{}
 	for _, f := range fields {
-		switch f.Number {
+		switch f.Num {
 		case 1:
 			if f.WireType == WireVarint {
 				res.TosVersion = int32(f.Varint)
@@ -111,7 +111,7 @@ func decodeTosData(data []byte) *TosData {
 	}
 	var td TosData
 	for _, f := range fields {
-		switch f.Number {
+		switch f.Num {
 		case 1:
 			if f.WireType == WireBytes {
 				td.Title = strings.TrimSpace(f.String())
@@ -149,7 +149,7 @@ func decodeTosSection(data []byte) *TosSection {
 	}
 	var sec TosSection
 	for _, f := range fields {
-		switch f.Number {
+		switch f.Num {
 		case 1:
 			if f.WireType == WireBytes {
 				sec.Heading = strings.TrimSpace(f.String())
