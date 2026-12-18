@@ -20,6 +20,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/net/http/httpproxy"
+
 	"github.com/sam/gemini-remote-linux/internal/config"
 )
 
@@ -182,9 +184,37 @@ type Manager struct {
 	clientSecret string
 }
 
+func oauthProxyFuncFromEnv() func(*http.Request) (*url.URL, error) {
+	cfg := httpproxy.FromEnvironment()
+	allProxy := strings.TrimSpace(os.Getenv("ALL_PROXY"))
+	if allProxy == "" {
+		allProxy = strings.TrimSpace(os.Getenv("all_proxy"))
+	}
+	if allProxy != "" {
+		if cfg.HTTPProxy == "" {
+			cfg.HTTPProxy = allProxy
+		}
+		if cfg.HTTPSProxy == "" {
+			cfg.HTTPSProxy = allProxy
+		}
+	}
+	fn := cfg.ProxyFunc()
+	return func(req *http.Request) (*url.URL, error) {
+		if req == nil || req.URL == nil {
+			return nil, nil
+		}
+		return fn(req.URL)
+	}
+}
+
 func NewManager() *Manager {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = oauthProxyFuncFromEnv()
 	return &Manager{
-		httpClient: &http.Client{Timeout: 20 * time.Second},
+		httpClient: &http.Client{
+			Timeout:   20 * time.Second,
+			Transport: tr,
+		},
 	}
 }
 

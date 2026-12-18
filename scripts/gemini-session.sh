@@ -12,6 +12,10 @@ set -euo pipefail
 BIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REMOTE_BIN="${GEMINI_REMOTE_BIN:-$(command -v gemini-remote || echo "$BIN_DIR/gemini-remote")}"
 UI_BIN="${GEMINI_UI_BIN:-$(command -v gemini-ui || echo "$BIN_DIR/gemini-ui")}"
+PROXY_RUN_BIN=""
+if [[ "${GEMINI_NO_PROXY_RUN:-0}" != "1" ]]; then
+  PROXY_RUN_BIN="${GEMINI_PROXY_RUN_BIN:-$(command -v proxy-run 2>/dev/null || ([ -x "$HOME/.local/bin/proxy-run" ] && echo "$HOME/.local/bin/proxy-run") || true)}"
+fi
 
 usage() {
   cat <<'EOF'
@@ -25,6 +29,8 @@ Usage:
 Notes:
   Profile "1" or "default" uses the main ~/.config/gemini-remote config.
   Profiles "2", "3", "4" (or any name like "work") use ~/.config/gemini-remote/profiles/<name>.
+  If proxy-run is installed, daemon/login commands are automatically launched through it
+  (set GEMINI_NO_PROXY_RUN=1 to disable).
 EOF
 }
 
@@ -66,10 +72,14 @@ ensure_daemon() {
 
   local log_dir="${XDG_STATE_HOME:-$HOME/.local/state}/gemini-remote"
   mkdir -p "$log_dir"
+  local cmd=("$REMOTE_BIN")
+  if [[ -n "$PROXY_RUN_BIN" && -x "$PROXY_RUN_BIN" ]]; then
+    cmd=("$PROXY_RUN_BIN" "$REMOTE_BIN")
+  fi
   if [[ "$prof" == "default" ]]; then
-    nohup "$REMOTE_BIN" serve >"$log_dir/daemon-default.log" 2>&1 </dev/null &
+    nohup "${cmd[@]}" serve >"$log_dir/daemon-default.log" 2>&1 </dev/null &
   else
-    nohup "$REMOTE_BIN" --profile "$prof" serve >"$log_dir/daemon-${prof}.log" 2>&1 </dev/null &
+    nohup "${cmd[@]}" --profile "$prof" serve >"$log_dir/daemon-${prof}.log" 2>&1 </dev/null &
   fi
 
   for _ in $(seq 1 30); do
@@ -108,10 +118,14 @@ case "$1" in
       exit 1
     fi
     prof="$(norm_profile "$2")"
+    cmd=("$REMOTE_BIN")
+    if [[ -n "$PROXY_RUN_BIN" && -x "$PROXY_RUN_BIN" ]]; then
+      cmd=("$PROXY_RUN_BIN" "$REMOTE_BIN")
+    fi
     if [[ "$prof" == "default" ]]; then
-      exec "$REMOTE_BIN" login
+      exec "${cmd[@]}" login
     else
-      exec "$REMOTE_BIN" --profile "$prof" login
+      exec "${cmd[@]}" --profile "$prof" login
     fi
     ;;
   stop)

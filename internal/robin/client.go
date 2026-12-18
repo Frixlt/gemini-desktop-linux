@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/net/http/httpproxy"
 	"golang.org/x/net/http2"
 
 	"github.com/sam/gemini-remote-linux/internal/auth"
@@ -147,27 +148,61 @@ type Client struct {
 	devicesCache     ttlCallCache[[]proto.RegisteredDeviceSummary]
 }
 
-func NewClient(cfg *config.Config, authMgr *auth.Manager, executor *tools.Executor, mcpReg *mcp.Registry) *Client {
-	tr := &http2.Transport{
+// proxyFuncFromEnv returns a proxy resolver honoring HTTP_PROXY, HTTPS_PROXY,
+// NO_PROXY (and lowercase variants), falling back to ALL_PROXY / all_proxy
+// when scheme-specific proxy variables are unset.
+func proxyFuncFromEnv() func(*http.Request) (*url.URL, error) {
+	cfg := httpproxy.FromEnvironment()
+	allProxy := strings.TrimSpace(os.Getenv("ALL_PROXY"))
+	if allProxy == "" {
+		allProxy = strings.TrimSpace(os.Getenv("all_proxy"))
+	}
+	if allProxy != "" {
+		if cfg.HTTPProxy == "" {
+			cfg.HTTPProxy = allProxy
+		}
+		if cfg.HTTPSProxy == "" {
+			cfg.HTTPSProxy = allProxy
+		}
+	}
+	fn := cfg.ProxyFunc()
+	return func(req *http.Request) (*url.URL, error) {
+		if req == nil || req.URL == nil {
+			return nil, nil
+		}
+		return fn(req.URL)
+	}
+}
+
+func newH2Transport(proxyFn func(*http.Request) (*url.URL, error)) *http.Transport {
+	tr := &http.Transport{
+		Proxy: proxyFn,
+		DialContext: (&net.Dialer{
+			Timeout:   15 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
 		TLSClientConfig: &tls.Config{
-			ServerName: DefaultHost,
 			NextProtos: []string{"h2"},
 			MinVersion: tls.VersionTLS12,
 		},
-		DialTLSContext: func(ctx context.Context, network, addr string, cfg *tls.Config) (net.Conn, error) {
-			d := &tls.Dialer{
-				NetDialer: &net.Dialer{
-					Timeout:   15 * time.Second,
-					KeepAlive: 30 * time.Second,
-				},
-				Config: cfg,
-			}
-			return d.DialContext(ctx, network, addr)
-		},
-		ReadIdleTimeout: 30 * time.Second,
-		PingTimeout:     15 * time.Second,
+		ForceAttemptHTTP2:   true,
+		MaxIdleConns:        16,
+		MaxIdleConnsPerHost: 8,
+		IdleConnTimeout:     90 * time.Second,
+		TLSHandshakeTimeout: 15 * time.Second,
 	}
+	if h2Tr, err := http2.ConfigureTransports(tr); err == nil {
+		h2Tr.ReadIdleTimeout = 30 * time.Second
+		h2Tr.PingTimeout = 15 * time.Second
+	}
+	return tr
+}
+
+func NewClient(cfg *config.Config, authMgr *auth.Manager, executor *tools.Executor, mcpReg *mcp.Registry) *Client {
+	proxyFn := proxyFuncFromEnv()
+	tr := newH2Transport(proxyFn)
 	sharedHTTPTransport := &http.Transport{
+		Proxy:               proxyFn,
 		MaxIdleConns:        32,
 		MaxIdleConnsPerHost: 8,
 		IdleConnTimeout:     90 * time.Second,
