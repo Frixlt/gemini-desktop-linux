@@ -17,6 +17,32 @@ const WATCHER_BUS_NAME: &str = "org.kde.StatusNotifierWatcher";
 const WATCHER_OBJ_PATH: &str = "/StatusNotifierWatcher";
 const WATCHER_IFACE: &str = "org.kde.StatusNotifierWatcher";
 
+fn dbus_profile_suffix(profile: Option<&str>) -> Option<String> {
+    let raw = profile?.trim();
+    if raw.is_empty() || raw.eq_ignore_ascii_case("default") {
+        return None;
+    }
+    let sanitized: String = raw
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    Some(format!("p_{sanitized}"))
+}
+
+pub fn single_instance_bus_name(profile: Option<&str>) -> String {
+    match dbus_profile_suffix(profile) {
+        Some(suf) => format!("{SINGLE_INSTANCE_BUS_NAME}.{suf}"),
+        None => SINGLE_INSTANCE_BUS_NAME.to_string(),
+    }
+}
+
+pub fn single_instance_obj_path(profile: Option<&str>) -> String {
+    match dbus_profile_suffix(profile) {
+        Some(suf) => format!("{SINGLE_INSTANCE_OBJ_PATH}/{suf}"),
+        None => SINGLE_INSTANCE_OBJ_PATH.to_string(),
+    }
+}
+
 // DBusMenu 항목 ID
 const MENU_ID_ROOT: i32 = 0;
 const MENU_ID_TOGGLE_WINDOW: i32 = 1;
@@ -36,17 +62,37 @@ pub enum LaunchMode {
     Toggle,
 }
 
-impl LaunchMode {
+/// CLI 실행 설정(실행 모드 + 프로필).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchConfig {
+    pub mode: LaunchMode,
+    pub profile: Option<String>,
+}
+
+impl LaunchConfig {
     pub fn from_args(args: impl IntoIterator<Item = String>) -> Result<Self, String> {
-        let mut mode = Self::Normal;
-        for arg in args.into_iter().skip(1) {
+        let mut mode = LaunchMode::Normal;
+        let mut profile: Option<String> = None;
+        let mut it = args.into_iter().skip(1);
+        while let Some(arg) = it.next() {
+            if let Some(val) = arg.strip_prefix("--profile=") {
+                profile = crate::ipc::normalize_profile(val)?;
+                continue;
+            }
             match arg.as_str() {
-                "--tray" | "--minimized" | "--background" => mode = Self::StartInTray,
-                "--toggle" => mode = Self::Toggle,
+                "--profile" | "-p" => {
+                    let Some(val) = it.next() else {
+                        return Err("Error: --profile requires a profile name\n".to_string());
+                    };
+                    profile = crate::ipc::normalize_profile(&val)?;
+                }
+                "--tray" | "--minimized" | "--background" => mode = LaunchMode::StartInTray,
+                "--toggle" => mode = LaunchMode::Toggle,
                 "-h" | "--help" => {
                     return Err(concat!(
                         "Usage: gemini-ui [OPTIONS]\n\n",
                         "Options:\n",
+                        "  -p, --profile <NAME>                Run isolated account profile (e.g. 2, 3, 4, work)\n",
                         "  --tray, --minimized, --background   Start minimized in the system tray\n",
                         "  --toggle                            Toggle existing window or launch\n",
                         "  -h, --help                          Show this help message\n",
@@ -56,12 +102,19 @@ impl LaunchMode {
                 _ => {}
             }
         }
-        Ok(mode)
+        if profile.is_none()
+            && let Ok(env) = std::env::var("GEMINI_REMOTE_PROFILE")
+        {
+            profile = crate::ipc::normalize_profile(&env)?;
+        }
+        Ok(Self { mode, profile })
     }
 }
 
-/// 이미 실행 중인 `gemini-ui` 인스턴스가 D-Bus에 등록되어 있으면 창을 활성화/토글하고 `true`를 반환한다.
-pub fn try_activate_existing_instance(mode: LaunchMode) -> bool {
+/// 이미 실행 중인 동일 프로필의 `gemini-ui` 인스턴스가 D-Bus에 등록되어 있으면 창을 활성화/토글하고 `true`를 반환한다.
+pub fn try_activate_existing_instance(mode: LaunchMode, profile: Option<&str>) -> bool {
+    let bus_name = single_instance_bus_name(profile);
+    let obj_path = single_instance_obj_path(profile);
     let Ok(rt) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -74,8 +127,8 @@ pub fn try_activate_existing_instance(mode: LaunchMode) -> bool {
             let conn = Connection::session().await.ok()?;
             let proxy = Proxy::new(
                 &conn,
-                SINGLE_INSTANCE_BUS_NAME,
-                SINGLE_INSTANCE_OBJ_PATH,
+                bus_name.as_str(),
+                obj_path.as_str(),
                 SINGLE_INSTANCE_BUS_NAME,
             )
             .await
@@ -143,6 +196,7 @@ impl TraySnapshot {
                 Locale::En => format!("Running tool: {}", self.current_tool),
                 Locale::Ja => format!("ツール実行中: {}", self.current_tool),
                 Locale::Zh => format!("正在运行工具: {}", self.current_tool),
+                Locale::Ru => format!("Выполняется инструмент: {}", self.current_tool),
             };
         }
         if self.remote_enabled {
@@ -185,6 +239,7 @@ impl TraySnapshot {
                 Locale::En => format!("{base} · Responding..."),
                 Locale::Ja => format!("{base} · 応答生成中..."),
                 Locale::Zh => format!("{base} · 正在回复..."),
+                Locale::Ru => format!("{base} · Генерация ответа..."),
             }
         } else {
             base
@@ -878,7 +933,10 @@ pub fn run_tray_service() -> impl iced::futures::Stream<Item = TrayEvent> {
             let builder = match builder
                 .serve_at(SNI_OBJ_PATH, sni)
                 .and_then(|b| b.serve_at(MENU_OBJ_PATH, menu))
-                .and_then(|b| b.serve_at(SINGLE_INSTANCE_OBJ_PATH, bridge))
+                .and_then(|b| {
+                    let obj_path = single_instance_obj_path(crate::ipc::active_profile().as_deref());
+                    b.serve_at(obj_path, bridge)
+                })
             {
                 Ok(b) => b,
                 Err(_) => {
@@ -905,7 +963,9 @@ pub fn run_tray_service() -> impl iced::futures::Stream<Item = TrayEvent> {
             };
 
             // 단일 인스턴스 이름 및 SNI 서비스 이름 요청 (이미 점유되었더라도 계속 진행)
-            let _ = conn.request_name(SINGLE_INSTANCE_BUS_NAME).await;
+            let instance_bus_name =
+                single_instance_bus_name(crate::ipc::active_profile().as_deref());
+            let _ = conn.request_name(instance_bus_name.as_str()).await;
             let _ = conn.request_name(sni_bus_name.as_str()).await;
 
             let initial_available = register_with_watcher(&conn, &sni_bus_name).await;
@@ -998,22 +1058,43 @@ mod tests {
     #[test]
     fn cli_인자_파싱_트레이_및_토글_모드() {
         assert_eq!(
-            LaunchMode::from_args(["gemini-ui".into()]).unwrap(),
+            LaunchConfig::from_args(["gemini-ui".into()]).unwrap().mode,
             LaunchMode::Normal
         );
         assert_eq!(
-            LaunchMode::from_args(["gemini-ui".into(), "--tray".into()]).unwrap(),
+            LaunchConfig::from_args(["gemini-ui".into(), "--tray".into()])
+                .unwrap()
+                .mode,
             LaunchMode::StartInTray
         );
         assert_eq!(
-            LaunchMode::from_args(["gemini-ui".into(), "--minimized".into()]).unwrap(),
+            LaunchConfig::from_args(["gemini-ui".into(), "--minimized".into()])
+                .unwrap()
+                .mode,
             LaunchMode::StartInTray
         );
         assert_eq!(
-            LaunchMode::from_args(["gemini-ui".into(), "--toggle".into()]).unwrap(),
+            LaunchConfig::from_args(["gemini-ui".into(), "--toggle".into()])
+                .unwrap()
+                .mode,
             LaunchMode::Toggle
         );
-        assert!(LaunchMode::from_args(["gemini-ui".into(), "--help".into()]).is_err());
+        let prof = LaunchConfig::from_args([
+            "gemini-ui".into(),
+            "--profile".into(),
+            "2".into(),
+        ])
+        .unwrap();
+        assert_eq!(prof.profile.as_deref(), Some("2"));
+        assert_eq!(
+            single_instance_bus_name(prof.profile.as_deref()),
+            "com.sam.GeminiUI.p_2"
+        );
+        assert_eq!(
+            single_instance_obj_path(prof.profile.as_deref()),
+            "/com/sam/GeminiUI/p_2"
+        );
+        assert!(LaunchConfig::from_args(["gemini-ui".into(), "--help".into()]).is_err());
     }
 
     #[test]

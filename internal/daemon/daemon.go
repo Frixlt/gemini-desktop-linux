@@ -370,7 +370,10 @@ func (d *Daemon) handleWakeUpEvent(ctx context.Context, ev *proto.WakeUpEvent) {
 	}
 	if ev.ScheduledTaskName != "" {
 		fmt.Printf("[daemon] 예약 작업 완료 알림 수신: %s\n", ev.ScheduledTaskName)
-		notifyDesktop("Gemini 예약 작업", ev.ScheduledTaskName)
+		notifyDesktop(
+			localizeDaemonText(d.cfg, "Gemini 예약 작업", "Gemini: запланированная задача", "Gemini Scheduled Task"),
+			ev.ScheduledTaskName,
+		)
 		d.notifyStatusChanged("scheduled_task:" + ev.ScheduledTaskName)
 	}
 	if ev.IsClientSyncHint {
@@ -532,9 +535,15 @@ func (d *Daemon) runSessionLoop(parentCtx, sessionCtx context.Context, routingKe
 		if !resumePending {
 			if hadToolCall {
 				if err != nil {
-					notifyDesktop("Gemini 원격 작업 오류", "원격 도구 실행 중 오류가 발생했습니다.")
+					notifyDesktop(
+						localizeDaemonText(d.cfg, "Gemini 원격 작업 오류", "Gemini: ошибка удалённой задачи", "Gemini Remote Task Error"),
+						localizeDaemonText(d.cfg, "원격 도구 실행 중 오류가 발생했습니다.", "Произошла ошибка при выполнении удалённого инструмента.", "An error occurred while executing a remote tool."),
+					)
 				} else {
-					notifyDesktop("Gemini 원격 작업 완료", "원격 도구 실행이 완료되었습니다.")
+					notifyDesktop(
+						localizeDaemonText(d.cfg, "Gemini 원격 작업 완료", "Gemini: удалённая задача завершена", "Gemini Remote Task Completed"),
+						localizeDaemonText(d.cfg, "원격 도구 실행이 완료되었습니다.", "Выполнение удалённого инструмента завершено.", "Remote tool execution completed."),
+					)
 				}
 				d.notifyStatusChanged("conversations_updated")
 			}
@@ -542,6 +551,30 @@ func (d *Daemon) runSessionLoop(parentCtx, sessionCtx context.Context, routingKe
 		}
 		fmt.Printf("[daemon] 보류된 후속 WakeUp 승계 실행 (routing_key=%s, seq=%d)\n", routingKey, entry.id)
 		currentToken = nextToken
+	}
+}
+
+func localizeDaemonText(cfg *config.Config, ko, ru, en string) string {
+	loc := ""
+	if cfg != nil {
+		loc = strings.TrimSpace(cfg.Locale)
+	}
+	if loc == "" {
+		for _, k := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
+			if v := strings.TrimSpace(os.Getenv(k)); v != "" && !strings.EqualFold(v, "C") && !strings.EqualFold(v, "POSIX") {
+				loc = v
+				break
+			}
+		}
+	}
+	lower := strings.ToLower(loc)
+	switch {
+	case strings.HasPrefix(lower, "ru"):
+		return ru
+	case strings.HasPrefix(lower, "ko"):
+		return ko
+	default:
+		return en
 	}
 }
 
@@ -739,9 +772,23 @@ func escapeSystemdQuotedValue(s string) string {
 	return b.String()
 }
 
+func systemdUnitName() string {
+	if p := config.ActiveProfile(); p != "" {
+		return fmt.Sprintf("gemini-remote-%s.service", p)
+	}
+	return "gemini-remote.service"
+}
+
 func renderSystemdUserServiceUnit(exePath, pathEnv string) string {
+	profile := config.ActiveProfile()
+	desc := "Gemini Remote Control Daemon for Linux (macOS Gemini.app compatible)"
+	profileEnv := ""
+	if profile != "" {
+		desc = fmt.Sprintf("Gemini Remote Control Daemon for Linux (profile: %s)", profile)
+		profileEnv = fmt.Sprintf("Environment=\"GEMINI_REMOTE_PROFILE=%s\"\n", escapeSystemdQuotedValue(profile))
+	}
 	return fmt.Sprintf(`[Unit]
-Description=Gemini Remote Control Daemon for Linux (macOS Gemini.app compatible)
+Description=%s
 After=network-online.target graphical-session.target
 Wants=network-online.target
 
@@ -751,13 +798,13 @@ ExecStart="%s" serve
 Restart=always
 RestartSec=5
 Environment="PATH=%s"
-
+%s
 [Install]
 WantedBy=default.target
-`, escapeSystemdQuotedValue(exePath), escapeSystemdQuotedValue(pathEnv))
+`, desc, escapeSystemdQuotedValue(exePath), escapeSystemdQuotedValue(pathEnv), profileEnv)
 }
 
-// InstallSystemdUserService는 ~/.config/systemd/user/gemini-remote.service 유닛을 생성하고 활성화한다.
+// InstallSystemdUserService는 ~/.config/systemd/user/gemini-remote[-<profile>].service 유닛을 생성하고 활성화한다.
 func InstallSystemdUserService() (string, error) {
 	exePath, err := os.Executable()
 	if err != nil {
@@ -776,7 +823,8 @@ func InstallSystemdUserService() (string, error) {
 	if err := os.MkdirAll(unitDir, 0o755); err != nil {
 		return "", err
 	}
-	unitPath := filepath.Join(unitDir, "gemini-remote.service")
+	unitName := systemdUnitName()
+	unitPath := filepath.Join(unitDir, unitName)
 
 	unitContent := renderSystemdUserServiceUnit(exePath, os.Getenv("PATH"))
 
@@ -785,7 +833,7 @@ func InstallSystemdUserService() (string, error) {
 	}
 
 	_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
-	if out, err := exec.Command("systemctl", "--user", "enable", "--now", "gemini-remote.service").CombinedOutput(); err != nil {
+	if out, err := exec.Command("systemctl", "--user", "enable", "--now", unitName).CombinedOutput(); err != nil {
 		return unitPath, fmt.Errorf("유닛 파일 생성 완료(%s), systemctl 활성화 경고: %v (%s)", unitPath, err, string(out))
 	}
 	return unitPath, nil
@@ -793,12 +841,13 @@ func InstallSystemdUserService() (string, error) {
 
 // UninstallSystemdUserService는 systemd 사용자 서비스를 중지하고 제거한다.
 func UninstallSystemdUserService() error {
-	_ = exec.Command("systemctl", "--user", "disable", "--now", "gemini-remote.service").Run()
+	unitName := systemdUnitName()
+	_ = exec.Command("systemctl", "--user", "disable", "--now", unitName).Run()
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
 	}
-	unitPath := filepath.Join(home, ".config", "systemd", "user", "gemini-remote.service")
+	unitPath := filepath.Join(home, ".config", "systemd", "user", unitName)
 	_ = os.Remove(unitPath)
 	_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
 	return nil
@@ -806,6 +855,6 @@ func UninstallSystemdUserService() error {
 
 // StatusSystemdUserService는 systemd 사용자 서비스 상태를 반환한다.
 func StatusSystemdUserService() (string, error) {
-	out, err := exec.Command("systemctl", "--user", "status", "--no-pager", "gemini-remote.service").CombinedOutput()
+	out, err := exec.Command("systemctl", "--user", "status", "--no-pager", systemdUnitName()).CombinedOutput()
 	return string(out), err
 }

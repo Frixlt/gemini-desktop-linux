@@ -7,12 +7,61 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufR
 use tokio::net::UnixStream;
 
 static CACHED_SOCKET_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
+static ACTIVE_PROFILE: Mutex<Option<String>> = Mutex::new(None);
+
+/// 프로필 이름을 정규화한다(빈 값이나 "default"는 None).
+pub fn normalize_profile(raw: &str) -> Result<Option<String>, String> {
+    let p = raw.trim();
+    if p.is_empty() || p.eq_ignore_ascii_case("default") {
+        return Ok(None);
+    }
+    if p.len() > 32 {
+        return Err(format!("Profile name too long (max 32 chars): {p}"));
+    }
+    if !p
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(format!(
+            "Profile name may only contain ASCII letters, digits, '-' and '_': {p}"
+        ));
+    }
+    Ok(Some(p.to_string()))
+}
+
+/// 현재 UI 인스턴스의 활성 프로필을 설정하고 소켓 경로 캐시를 무효화한다.
+pub fn set_profile(profile: Option<String>) {
+    if let Ok(mut guard) = ACTIVE_PROFILE.lock() {
+        *guard = profile;
+    }
+    invalidate_socket_path();
+}
+
+/// 현재 UI 인스턴스의 활성 프로필 이름을 반환한다(기본 프로필이면 None).
+pub fn active_profile() -> Option<String> {
+    if let Ok(guard) = ACTIVE_PROFILE.lock()
+        && let Some(p) = guard.as_ref()
+    {
+        return Some(p.clone());
+    }
+    if let Ok(env) = std::env::var("GEMINI_REMOTE_PROFILE")
+        && let Ok(Some(p)) = normalize_profile(&env)
+    {
+        return Some(p);
+    }
+    None
+}
 
 fn resolve_socket_path() -> PathBuf {
+    let profile = active_profile();
+    let sock_name = match profile.as_deref() {
+        Some(p) => format!("gemini-remote-{p}.sock"),
+        None => "gemini-remote.sock".to_string(),
+    };
     if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR")
         && !runtime_dir.is_empty()
     {
-        let p = PathBuf::from(runtime_dir).join("gemini-remote.sock");
+        let p = PathBuf::from(runtime_dir).join(&sock_name);
         if p.exists() {
             return p;
         }
@@ -20,17 +69,20 @@ fn resolve_socket_path() -> PathBuf {
     if let Ok(cfg_home) = std::env::var("XDG_CONFIG_HOME")
         && !cfg_home.is_empty()
     {
-        return PathBuf::from(cfg_home)
-            .join("gemini-remote")
-            .join("daemon.sock");
+        let base = PathBuf::from(cfg_home).join("gemini-remote");
+        return match profile.as_deref() {
+            Some(p) => base.join("profiles").join(p).join("daemon.sock"),
+            None => base.join("daemon.sock"),
+        };
     }
     if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home)
-            .join(".config")
-            .join("gemini-remote")
-            .join("daemon.sock");
+        let base = PathBuf::from(home).join(".config").join("gemini-remote");
+        return match profile.as_deref() {
+            Some(p) => base.join("profiles").join(p).join("daemon.sock"),
+            None => base.join("daemon.sock"),
+        };
     }
-    PathBuf::from("/tmp/gemini-remote.sock")
+    PathBuf::from(format!("/tmp/{sock_name}"))
 }
 
 /// 로컬 Go 데몬 Unix 도메인 소켓 경로를 결정한다(연결 성공 경로를 캐시해 반복 stat 제거).

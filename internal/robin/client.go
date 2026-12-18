@@ -228,6 +228,18 @@ func (c *Client) locale() string {
 	return c.cfg.GetLocale()
 }
 
+func (c *Client) grpcErrorPrefix(scope string) string {
+	loc := strings.ToLower(c.locale())
+	switch {
+	case strings.HasPrefix(loc, "ru"):
+		return "Ошибка " + scope + "gRPC"
+	case strings.HasPrefix(loc, "ko"):
+		return scope + "gRPC 오류"
+	default:
+		return scope + "gRPC error"
+	}
+}
+
 func (c *Client) timeZone() string {
 	return c.cfg.GetTimeZone()
 }
@@ -594,7 +606,7 @@ func (c *Client) invokeUnaryOnce(ctx context.Context, rpcPath string, reqPayload
 			return msg, false, nil
 		}
 		if grpcStatus != "" && grpcStatus != "0" {
-			return nil, grpcStatus == "16", newGRPCStatusError("gRPC 오류", grpcStatus, grpcMsg)
+			return nil, grpcStatus == "16", newGRPCStatusError(c.grpcErrorPrefix(""), grpcStatus, grpcMsg)
 		}
 		return nil, false, fmt.Errorf("gRPC 응답 프레임 읽기 실패 (%s): %w", rpcPath, rerr)
 	}

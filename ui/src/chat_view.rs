@@ -1127,6 +1127,7 @@ impl App {
                     text(match loc {
                         crate::i18n::Locale::Ko => format!("{}초", self.recording_seconds),
                         crate::i18n::Locale::En => format!("{}s", self.recording_seconds),
+                        crate::i18n::Locale::Ru => format!("{} с", self.recording_seconds),
                         crate::i18n::Locale::Ja | crate::i18n::Locale::Zh => {
                             format!("{}秒", self.recording_seconds)
                         }
@@ -1702,6 +1703,13 @@ impl App {
                                     format!("已使用 {n} 个工具")
                                 }
                             }
+                            crate::i18n::Locale::Ru => {
+                                if has_policy_blocked {
+                                    format!("Инструментов: {n} · заблокировано политикой: {blocked_count}")
+                                } else {
+                                    format!("Использовано инструментов: {n}")
+                                }
+                            }
                         }
                     } else if show_status_text {
                         truncate_single_line(msg.status_text.trim(), 52)
@@ -1883,6 +1891,10 @@ impl App {
                                         ),
                                         crate::i18n::Locale::Zh => format!(
                                             "运行中: {}{}",
+                                            self.remote_status.current_tool, args_part
+                                        ),
+                                        crate::i18n::Locale::Ru => format!(
+                                            "Выполняется: {}{}",
                                             self.remote_status.current_tool, args_part
                                         ),
                                     })

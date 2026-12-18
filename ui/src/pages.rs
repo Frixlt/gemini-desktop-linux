@@ -1513,6 +1513,7 @@ impl App {
                 }
                 Locale::Ja => format!("ソース {cnt}件"),
                 Locale::Zh => format!("{cnt} 个来源"),
+                Locale::Ru => format!("Источников: {cnt}"),
             };
             nb_row = nb_row.push(
                 button(
@@ -1681,6 +1682,7 @@ impl App {
                     }
                     Locale::Ja => format!("ソース {cnt}件"),
                     Locale::Zh => format!("{cnt} 个来源"),
+                    Locale::Ru => format!("Источников: {cnt}"),
                 };
                 let badge = if nb.is_remote {
                     t(loc, "서버")
@@ -1823,6 +1825,11 @@ impl App {
                 ),
                 Locale::Zh => format!(
                     "源文件（云端 {} 个 / 本地 {} 个）",
+                    self.editing_notebook.source_count,
+                    self.editing_notebook.sources.len()
+                ),
+                Locale::Ru => format!(
+                    "Исходные файлы (облако: {} / локально: {})",
                     self.editing_notebook.source_count,
                     self.editing_notebook.sources.len()
                 ),
@@ -2278,6 +2285,9 @@ impl App {
                 }
                 Locale::Zh => {
                     format!("请举例说明作为 {} 你能如何帮助我。", bot.name)
+                }
+                Locale::Ru => {
+                    format!("Покажи примеры, чем ты можешь помочь мне в роли «{}».", bot.name)
                 }
             }]
         } else {
@@ -3353,6 +3363,7 @@ impl App {
                         Locale::En => format!("{pct}% used"),
                         Locale::Ja => format!("{pct}% 使用済み"),
                         Locale::Zh => format!("已使用 {pct}%"),
+                        Locale::Ru => format!("Использовано {pct}%"),
                     };
                     let bucket_label: &str = match loc {
                         Locale::Ko => b.label.as_str(),
@@ -3372,6 +3383,12 @@ impl App {
                             "주간 한도" => "每周限额",
                             "현재 사용량" => "当前使用量",
                             "사용량 한도" => "使用限额",
+                            other => other,
+                        },
+                        Locale::Ru => match b.label.trim() {
+                            "주간 한도" => "Недельный лимит",
+                            "현재 사용량" => "Текущее использование",
+                            "사용량 한도" => "Лимит использования",
                             other => other,
                         },
                     };
@@ -3516,6 +3533,15 @@ fn format_usage_reset_secs(reset_at_unix: i64, locale: Locale) -> String {
                 format!("约 {mins} 分钟后重置")
             }
         }
+        Locale::Ru => {
+            if days > 0 {
+                format!("Сброс примерно через {days} дн. {hours} ч")
+            } else if hours > 0 {
+                format!("Сброс примерно через {hours} ч {mins} мин")
+            } else {
+                format!("Сброс примерно через {mins} мин")
+            }
+        }
     }
 }
 
@@ -3593,6 +3619,29 @@ fn localize_recommended_schedule<'a>(
             "Create a work progress report" => (
                 "生成工作进度报告",
                 "根据我的日历和 Gmail 活动生成每日工作摘要。",
+            ),
+            _ => (title, desc),
+        },
+        Locale::Ru => match title.trim() {
+            "Organize my subscriptions" => (
+                "Управление подписками",
+                "Еженедельно проверяй Gmail и предлагай подписки, от которых стоит отписаться.",
+            ),
+            "Recommend wellness tips" => (
+                "Советы по здоровью",
+                "Еженедельно подбирай полезные советы по здоровью на основе свежих исследований.",
+            ),
+            "Recommend local events" => (
+                "Местные события",
+                "Находи интересные мероприятия рядом со мной и добавляй их в расписание.",
+            ),
+            "Draft email responses" => (
+                "Черновики ответов на письма",
+                "Проверяй новые письма во входящих, делай сводку и готовь черновики ответов.",
+            ),
+            "Daily work summary" => (
+                "Ежедневная рабочая сводка",
+                "Составляй ежедневную сводку задач по моему календарю и письмам в Gmail.",
             ),
             _ => (title, desc),
         },

@@ -1,12 +1,13 @@
 use std::env;
 
-/// 사용자가 선택한 UI 언어 설정 (`system`, `ko`, `en`, `ja`, `zh`).
+/// 사용자가 선택한 UI 언어 설정 (`system`, `ru`, `en`, `ko`, `ja`, `zh`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LanguagePref {
     #[default]
     System,
-    Ko,
+    Ru,
     En,
+    Ko,
     Ja,
     Zh,
 }
@@ -18,16 +19,25 @@ pub enum Locale {
     En,
     Ja,
     Zh,
+    Ru,
 }
 
 impl LanguagePref {
-    pub const ALL: [Self; 5] = [Self::System, Self::Ko, Self::En, Self::Ja, Self::Zh];
+    pub const ALL: [Self; 6] = [
+        Self::System,
+        Self::Ru,
+        Self::En,
+        Self::Ko,
+        Self::Ja,
+        Self::Zh,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::System => "system",
-            Self::Ko => "ko",
+            Self::Ru => "ru",
             Self::En => "en",
+            Self::Ko => "ko",
             Self::Ja => "ja",
             Self::Zh => "zh",
         }
@@ -35,8 +45,9 @@ impl LanguagePref {
 
     pub fn from_str(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
+            "ru" | "ru-ru" | "ru_ru" => Self::Ru,
             "ko" | "ko-kr" | "ko_kr" => Self::Ko,
-            "en" | "en-us" | "en_us" => Self::En,
+            "en" | "en-us" | "en_us" | "en-gb" | "en_gb" => Self::En,
             "ja" | "ja-jp" | "ja_jp" | "jp" => Self::Ja,
             "zh" | "zh-cn" | "zh_cn" | "zh-hans" | "zh_hans" | "zh-sg" | "zh_sg" | "zh-tw"
             | "zh_tw" | "zh-hk" | "zh_hk" | "zh-hant" | "zh_hant" => Self::Zh,
@@ -46,6 +57,7 @@ impl LanguagePref {
 
     pub fn resolve(self) -> Locale {
         match self {
+            Self::Ru => Locale::Ru,
             Self::Ko => Locale::Ko,
             Self::En => Locale::En,
             Self::Ja => Locale::Ja,
@@ -57,8 +69,9 @@ impl LanguagePref {
     pub fn label(self, locale: Locale) -> &'static str {
         match self {
             Self::System => t(locale, "시스템"),
-            Self::Ko => "한국어",
+            Self::Ru => "Русский",
             Self::En => "English",
+            Self::Ko => "한국어",
             Self::Ja => "日本語",
             Self::Zh => "中文",
         }
@@ -85,7 +98,9 @@ impl Locale {
 
     pub fn from_lang_tag(tag: &str) -> Self {
         let lower = tag.trim().to_ascii_lowercase();
-        if lower.starts_with("ko") {
+        if lower.starts_with("ru") {
+            Self::Ru
+        } else if lower.starts_with("ko") {
             Self::Ko
         } else if lower.starts_with("ja") {
             Self::Ja
@@ -97,13 +112,14 @@ impl Locale {
     }
 }
 
-/// 인라인 4개 언어(한국어·영어·일본어·중국어) 분기 헬퍼.
+/// 인라인 다국어(한국어·영어·일본어·중국어·러시아어) 분기 헬퍼.
 pub fn pick<'a>(locale: Locale, ko: &'a str, en: &'a str, ja: &'a str, zh: &'a str) -> &'a str {
     match locale {
         Locale::Ko => ko,
         Locale::En => en,
         Locale::Ja => ja,
         Locale::Zh => zh,
+        Locale::Ru => crate::i18n_ru::lookup_ru(ko).unwrap_or(en),
     }
 }
 
@@ -113,6 +129,12 @@ pub fn t(locale: Locale, ko: &str) -> &str {
     if matches!(locale, Locale::Ko) {
         return ko;
     }
+    if matches!(locale, Locale::Ru) {
+        if let Some(ru) = crate::i18n_ru::lookup_ru(ko) {
+            return ru;
+        }
+        return lookup(ko).map(|(en, _, _)| en).unwrap_or(ko);
+    }
     let Some((en, ja, zh)) = lookup(ko) else {
         return ko;
     };
@@ -121,6 +143,7 @@ pub fn t(locale: Locale, ko: &str) -> &str {
         Locale::En => en,
         Locale::Ja => ja,
         Locale::Zh => zh,
+        Locale::Ru => en,
     }
 }
 

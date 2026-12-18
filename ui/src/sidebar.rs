@@ -545,6 +545,7 @@ impl App {
                             crate::i18n::Locale::En => format!("Running: {tool}"),
                             crate::i18n::Locale::Ja => format!("実行中: {tool}"),
                             crate::i18n::Locale::Zh => format!("运行中: {tool}"),
+                            crate::i18n::Locale::Ru => format!("Выполняется: {tool}"),
                         },
                     )
                 } else if self.remote_status.remote_enabled && self.remote_status.punctual_connected

@@ -3,6 +3,7 @@ mod chat_view;
 mod filepicker;
 mod glow;
 mod i18n;
+mod i18n_ru;
 mod icons;
 mod ipc;
 mod loading;
@@ -124,21 +125,23 @@ pub(crate) fn feature_mode_label(mode: i32) -> Option<&'static str> {
 }
 
 fn main() -> iced::Result {
-    let launch_mode = match tray::LaunchMode::from_args(std::env::args()) {
-        Ok(mode) => mode,
+    let launch_cfg = match tray::LaunchConfig::from_args(std::env::args()) {
+        Ok(cfg) => cfg,
         Err(help) => {
             print!("{help}");
             return Ok(());
         }
     };
 
-    if tray::try_activate_existing_instance(launch_mode) {
+    ipc::set_profile(launch_cfg.profile.clone());
+
+    if tray::try_activate_existing_instance(launch_cfg.mode, launch_cfg.profile.as_deref()) {
         return Ok(());
     }
 
     let _ = capture::cleanup_stale_media_files();
 
-    let start_hidden = launch_mode == tray::LaunchMode::StartInTray;
+    let start_hidden = launch_cfg.mode == tray::LaunchMode::StartInTray;
     iced::daemon(move || App::new(start_hidden), App::update, App::view)
         .title(App::title)
         .subscription(App::subscription)
@@ -1118,10 +1121,14 @@ impl App {
     }
 
     fn title(&self, _window: window::Id) -> String {
+        let suffix = match ipc::active_profile() {
+            Some(p) => format!("Gemini [{p}]"),
+            None => "Gemini".to_string(),
+        };
         if self.active_title.is_empty() {
-            "Gemini".into()
+            suffix
         } else {
-            format!("{} — Gemini", self.active_title)
+            format!("{} — {suffix}", self.active_title)
         }
     }
 
@@ -2070,6 +2077,9 @@ impl App {
                     ),
                     Locale::Zh => format!(
                         "{e}\n请运行 `systemctl --user start gemini-remote.service` 启动守护进程。"
+                    ),
+                    Locale::Ru => format!(
+                        "{e}\nЗапустите демон командой `systemctl --user start gemini-remote.service` (или `gemini-session <профиль>`)."
                     ),
                 });
                 Task::none()
@@ -4026,6 +4036,10 @@ impl App {
                             "[笔记本: {}] 请分析附带的来源资料并总结要点。",
                             nb_title
                         ),
+                        Locale::Ru => format!(
+                            "[Блокнот: {}] Проанализируй прикреплённые источники и кратко перечисли ключевые тезисы.",
+                            nb_title
+                        ),
                     }
                 } else {
                     match self.locale {
@@ -4045,6 +4059,10 @@ impl App {
                             "[笔记本: {}]\n笔记上下文:\n{}\n\n请根据以上笔记和附带来源整理要点，并准备好回答后续问题。",
                             nb_title, notes
                         ),
+                        Locale::Ru => format!(
+                            "[Блокнот: {}]\nКонтекст заметок:\n{}\n\nПодведи итог по этим заметкам и прикреплённым источникам и будь готов к вопросам.",
+                            nb_title, notes
+                        ),
                     }
                 };
                 self.composer = text_editor::Content::with_text(&prompt);
@@ -4054,6 +4072,7 @@ impl App {
                     Locale::En => format!("Connected sources from notebook '{}' to chat", nb_title),
                     Locale::Ja => format!("ノートブック「{}」のソースをチャットに接続しました", nb_title),
                     Locale::Zh => format!("已将笔记本“{}”的来源连接到对话", nb_title),
+                    Locale::Ru => format!("Источники блокнота «{}» подключены к чату", nb_title),
                 });
                 Task::none()
             }
@@ -4335,6 +4354,10 @@ impl App {
                         "请根据以下描述生成高质量图片。\n- 风格: {}\n- 宽高比: {}\n- 描述: {}",
                         style_label, self.image_aspect, raw
                     ),
+                    Locale::Ru => format!(
+                        "Создай качественное изображение по описанию.\n- Стиль: {}\n- Соотношение сторон: {}\n- Описание: {}",
+                        style_label, self.image_aspect, raw
+                    ),
                 };
                 self.dispatch_prompt(full_prompt, Vec::new())
             }
@@ -4429,6 +4452,19 @@ impl App {
                         } else {
                             format!(
                                 "请根据以下场景生成视频。\n- 宽高比: {}\n- 时长: {}\n- 场景描述: {}",
+                                self.video_aspect, dur_label, raw
+                            )
+                        }
+                    }
+                    Locale::Ru => {
+                        if is_gif {
+                            format!(
+                                "Создай GIF-анимацию по описанию.\n- Формат: GIF\n- Соотношение сторон: {}\n- Длительность: {}\n- Описание сцены: {}",
+                                self.video_aspect, dur_label, raw
+                            )
+                        } else {
+                            format!(
+                                "Создай видео по описанию.\n- Соотношение сторон: {}\n- Длительность: {}\n- Описание сцены: {}",
                                 self.video_aspect, dur_label, raw
                             )
                         }
@@ -4714,6 +4750,7 @@ impl App {
                         Locale::En => format!("Attached {added} files"),
                         Locale::Ja => format!("ファイルを {added}件 添付しました"),
                         Locale::Zh => format!("已附加 {added} 个文件"),
+                        Locale::Ru => format!("Прикреплено файлов: {added}"),
                     });
                 }
                 Task::none()
@@ -5254,6 +5291,7 @@ impl App {
                 Locale::En => format!("Sending remote task to {target_device_name}..."),
                 Locale::Ja => format!("{target_device_name} にリモートタスクを送信中..."),
                 Locale::Zh => format!("正在向 {target_device_name} 发送远程任务..."),
+                Locale::Ru => format!("Отправка удалённой задачи на {target_device_name}..."),
             };
         }
         self.messages.push(model_msg);
@@ -5865,6 +5903,17 @@ pub(crate) fn format_reset_time(reset_unix: i64, loc: Locale) -> String {
                 format!("约 {} 分钟后重置", mins.max(1))
             }
         }
+        Locale::Ru => {
+            if hours >= 24 {
+                let days = hours / 24;
+                let rem_h = hours % 24;
+                format!("Сброс примерно через {days} дн. {rem_h} ч")
+            } else if hours > 0 {
+                format!("Сброс примерно через {hours} ч {mins} мин")
+            } else {
+                format!("Сброс примерно через {} мин", mins.max(1))
+            }
+        }
     }
 }
 
@@ -6202,6 +6251,24 @@ pub(crate) fn format_turn_timestamp(unix_secs: i64, tz_offset_secs: i64, loc: Lo
                 format!("{year}年{month}月{dom}日")
             };
             format!("{date_part} · {ampm} {h12}:{minute:02}")
+        }
+        Locale::Ru => {
+            const MONTHS: [&str; 12] = [
+                "янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек",
+            ];
+            let date_part = if day == today_day {
+                "Сегодня".to_string()
+            } else if day + 1 == today_day {
+                "Вчера".to_string()
+            } else {
+                let mon = MONTHS[(month.saturating_sub(1) as usize).min(11)];
+                if year == now_year {
+                    format!("{dom} {mon}")
+                } else {
+                    format!("{dom} {mon} {year}")
+                }
+            };
+            format!("{date_part} · {hour24:02}:{minute:02}")
         }
     }
 }

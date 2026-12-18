@@ -1151,6 +1151,9 @@ impl App {
                         Locale::Zh => {
                             format!("{local_prefix}远程已连接 · {} 个工具", d.tool_count)
                         }
+                        Locale::Ru => {
+                            format!("{local_prefix}Подключено · инструментов: {}", d.tool_count)
+                        }
                     }
                 } else if d.remote_enabled {
                     match loc {
@@ -1158,6 +1161,7 @@ impl App {
                         Locale::En => format!("{local_prefix}Remote idle"),
                         Locale::Ja => format!("{local_prefix}リモート待機中"),
                         Locale::Zh => format!("{local_prefix}远程待机中"),
+                        Locale::Ru => format!("{local_prefix}Ожидание"),
                     }
                 } else {
                     match loc {
@@ -1165,6 +1169,7 @@ impl App {
                         Locale::En => format!("{local_prefix}Remote off"),
                         Locale::Ja => format!("{local_prefix}リモート制御オフ"),
                         Locale::Zh => format!("{local_prefix}远程控制已关闭"),
+                        Locale::Ru => format!("{local_prefix}Удалённый доступ выкл."),
                     }
                 };
 
@@ -1510,11 +1515,12 @@ impl App {
             let sub = column![
                 row![
                     lang_pill(LanguagePref::System),
-                    lang_pill(LanguagePref::Ko),
+                    lang_pill(LanguagePref::Ru),
                     lang_pill(LanguagePref::En),
                 ]
                 .spacing(4),
                 row![
+                    lang_pill(LanguagePref::Ko),
                     lang_pill(LanguagePref::Ja),
                     lang_pill(LanguagePref::Zh),
                 ]

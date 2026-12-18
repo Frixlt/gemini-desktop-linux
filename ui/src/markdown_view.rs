@@ -2502,6 +2502,7 @@ impl<'p> GeminiMarkdownViewer<'p> {
                 crate::i18n::Locale::En => format!("Canvas · {} · {} lines", lang_label, line_count),
                 crate::i18n::Locale::Ja => format!("Canvas · {} · {}行", lang_label, line_count),
                 crate::i18n::Locale::Zh => format!("Canvas · {} · {} 行", lang_label, line_count),
+                crate::i18n::Locale::Ru => format!("Canvas · {} · {} строк", lang_label, line_count),
             }
         } else if !lang_label.is_empty() {
             format!("Canvas · {}", lang_label)
@@ -2511,6 +2512,7 @@ impl<'p> GeminiMarkdownViewer<'p> {
                 crate::i18n::Locale::En => format!("Canvas · {} lines", line_count),
                 crate::i18n::Locale::Ja => format!("Canvas · {}行", line_count),
                 crate::i18n::Locale::Zh => format!("Canvas · {} 行", line_count),
+                crate::i18n::Locale::Ru => format!("Canvas · {} строк", line_count),
             }
         } else {
             "Canvas".to_string()

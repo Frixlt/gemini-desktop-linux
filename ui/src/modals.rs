@@ -1003,6 +1003,12 @@ impl App {
                             "사용량 한도" => "使用限额",
                             other => other,
                         },
+                        Locale::Ru => match b.label.trim() {
+                            "주간 한도" => "Недельный лимит",
+                            "현재 사용량" => "Текущее использование",
+                            "사용량 한도" => "Лимит использования",
+                            other => other,
+                        },
                     };
                     usage_col = usage_col.push(
                         column![
@@ -1017,6 +1023,7 @@ impl App {
                                     Locale::En => format!("{pct}% used"),
                                     Locale::Ja => format!("{pct}% 使用"),
                                     Locale::Zh => format!("已使用 {pct}%"),
+                                    Locale::Ru => format!("Использовано {pct}%"),
                                 })
                                     .size(11.5)
                                     .color(text_secondary),
@@ -1216,6 +1223,7 @@ impl App {
                     Locale::En => format!("Running: {}", rs.current_tool),
                     Locale::Ja => format!("実行中: {}", rs.current_tool),
                     Locale::Zh => format!("运行中: {}", rs.current_tool),
+                    Locale::Ru => format!("Выполняется: {}", rs.current_tool),
                 },
             )
         } else if rs.remote_enabled && rs.punctual_connected {
@@ -1370,6 +1378,16 @@ impl App {
                     "已连接"
                 } else {
                     "未连接"
+                }
+            ),
+            Locale::Ru => format!(
+                "Инструментов: {} · активных сессий: {} · Punctual {}",
+                rs.tool_count,
+                rs.active_sessions.len(),
+                if rs.punctual_connected {
+                    "подключён"
+                } else {
+                    "отключён"
                 }
             ),
         };
@@ -1745,6 +1763,7 @@ impl App {
                                 Locale::En => format!("Remote active · {} tools", d.tool_count),
                                 Locale::Ja => format!("リモート有効 · ツール {}件", d.tool_count),
                                 Locale::Zh => format!("远程已启用 · {} 个工具", d.tool_count),
+                                Locale::Ru => format!("Удалённый доступ активен · инструментов: {}", d.tool_count),
                             }
                         } else {
                             t(loc, "대기").into()

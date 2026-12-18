@@ -41,6 +41,25 @@ func resolveCredentials() (string, string, error) {
 			}
 		}
 	}
+	// 추가 프로필에 별도 OAuth 키가 없으면 기본 프로필(~/.config/gemini-remote/config.json)의 키를 공유한다.
+	if (id == "" || secret == "") && config.ActiveProfile() != "" {
+		if defDir, err := config.DefaultConfigDir(); err == nil {
+			if raw, rerr := os.ReadFile(filepath.Join(defDir, "config.json")); rerr == nil {
+				var defCfg struct {
+					OAuthClientID     string `json:"oauth_client_id"`
+					OAuthClientSecret string `json:"oauth_client_secret"`
+				}
+				if json.Unmarshal(raw, &defCfg) == nil {
+					if id == "" {
+						id = strings.TrimSpace(defCfg.OAuthClientID)
+					}
+					if secret == "" {
+						secret = strings.TrimSpace(defCfg.OAuthClientSecret)
+					}
+				}
+			}
+		}
+	}
 	if id == "" || secret == "" {
 		return "", "", errors.New("OAuth Client ID/Secret이 설정되지 않았습니다 ('gemini-remote extract-keys <Gemini.app 경로>'를 실행하거나 ~/.config/gemini-remote/config.json에 oauth_client_id, oauth_client_secret을 설정하세요)")
 	}

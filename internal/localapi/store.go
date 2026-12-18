@@ -205,7 +205,7 @@ func (st *WorkspaceStore) PatchPreferences(patch map[string]any) (UIPreferences,
 	}
 	if v, ok := patch["language"].(string); ok {
 		switch v {
-		case "system", "ko", "en", "ja", "zh":
+		case "system", "ru", "ko", "en", "ja", "zh":
 			st.prefs.Language = v
 		}
 	}
@@ -533,15 +533,31 @@ func (st *WorkspaceStore) RunScheduler(ctx context.Context, robinCli *robin.Clie
 					}, nil)
 					if err != nil {
 						st.RecordScheduleRun(t.ID, "", "오류: "+err.Error(), "", false)
-						notifyDesktopLocal("Gemini 예약 오류", t.Title)
+						notifyDesktopLocal(localizeLocalText("Gemini 예약 오류", "Gemini: ошибка задачи", "Gemini Schedule Error"), t.Title)
 						return
 					}
 					st.RecordScheduleRun(t.ID, final.ConversationID, "완료", final.Text, t.ScheduleType == "once")
-					notifyDesktopLocal("Gemini 예약 완료", t.Title)
+					notifyDesktopLocal(localizeLocalText("Gemini 예약 완료", "Gemini: задача выполнена", "Gemini Schedule Completed"), t.Title)
 				}()
 			}
 		}
 	}
+}
+
+func localizeLocalText(ko, ru, en string) string {
+	for _, k := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" && !strings.EqualFold(v, "C") && !strings.EqualFold(v, "POSIX") {
+			lower := strings.ToLower(v)
+			if strings.HasPrefix(lower, "ru") {
+				return ru
+			}
+			if strings.HasPrefix(lower, "ko") {
+				return ko
+			}
+			return en
+		}
+	}
+	return en
 }
 
 func notifyDesktopLocal(title, body string) {

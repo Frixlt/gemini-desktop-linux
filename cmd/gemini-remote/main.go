@@ -24,7 +24,40 @@ import (
 	"github.com/sam/gemini-remote-linux/internal/tools"
 )
 
+func stripProfileFlag(args []string) ([]string, string, error) {
+	out := make([]string, 0, len(args))
+	var profile string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if strings.HasPrefix(arg, "--profile=") {
+			profile = strings.TrimPrefix(arg, "--profile=")
+			continue
+		}
+		if arg == "--profile" || arg == "-p" {
+			if i+1 >= len(args) {
+				return nil, "", fmt.Errorf("--profile 옵션에 프로필 이름이 필요합니다")
+			}
+			profile = args[i+1]
+			i++
+			continue
+		}
+		out = append(out, arg)
+	}
+	return out, profile, nil
+}
+
 func main() {
+	restArgs, profileArg, perr := stripProfileFlag(os.Args[1:])
+	if perr != nil {
+		fatalf("%v", perr)
+	}
+	if profileArg != "" {
+		if err := config.SetProfile(profileArg); err != nil {
+			fatalf("잘못된 프로필 이름: %v", err)
+		}
+	}
+	os.Args = append([]string{os.Args[0]}, restArgs...)
+
 	if len(os.Args) < 2 {
 		printUsage()
 		os.Exit(1)
@@ -32,6 +65,22 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	if os.Args[1] == "profiles" {
+		profs, err := config.ListProfiles()
+		if err != nil {
+			fatalf("프로필 목록 조회 실패: %v", err)
+		}
+		for _, p := range profs {
+			_ = config.SetProfile(p)
+			tokPath, _ := config.TokenPath()
+			sockPath, _ := config.SocketPath()
+			_, hasTok := os.Stat(tokPath)
+			_, hasSock := os.Stat(sockPath)
+			fmt.Printf("%-12s logged_in=%-5v socket_present=%-5v (%s)\n", p, hasTok == nil, hasSock == nil, sockPath)
+		}
+		return
+	}
 
 	cfg, err := config.LoadOrInit()
 	if err != nil {

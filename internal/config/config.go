@@ -225,18 +225,83 @@ func (c *Config) CloneMCPServers() []MCPServerConfig {
 	return out
 }
 
+// DetectSystemLocale detects the system locale from LC_ALL/LC_MESSAGES/LANG
+// and normalizes it to a BCP-47 tag (e.g. "ru-RU", "en-US").
+func DetectSystemLocale() string {
+	for _, key := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
+		raw := strings.TrimSpace(os.Getenv(key))
+		if raw == "" || raw == "C" || raw == "POSIX" {
+			continue
+		}
+		if idx := strings.IndexAny(raw, ".@"); idx >= 0 {
+			raw = raw[:idx]
+		}
+		raw = strings.ReplaceAll(raw, "_", "-")
+		parts := strings.Split(raw, "-")
+		if len(parts) >= 2 && parts[0] != "" && parts[1] != "" {
+			return strings.ToLower(parts[0]) + "-" + strings.ToUpper(parts[1])
+		}
+		switch strings.ToLower(parts[0]) {
+		case "ru":
+			return "ru-RU"
+		case "en":
+			return "en-US"
+		case "ko":
+			return "ko-KR"
+		case "ja":
+			return "ja-JP"
+		case "zh":
+			return "zh-CN"
+		}
+	}
+	return "en-US"
+}
+
+// LocaleForLanguage maps a UI language preference ("system", "ru", "en", "ko", "ja", "zh")
+// to a BCP-47 locale tag sent to the RobinService API.
+func LocaleForLanguage(lang string) string {
+	switch strings.ToLower(strings.TrimSpace(lang)) {
+	case "ru":
+		return "ru-RU"
+	case "en":
+		return "en-US"
+	case "ko":
+		return "ko-KR"
+	case "ja":
+		return "ja-JP"
+	case "zh":
+		return "zh-CN"
+	default:
+		return DetectSystemLocale()
+	}
+}
+
 // GetLocale은 설정된 로케일을 스레드 안전하게 반환한다.
 func (c *Config) GetLocale() string {
 	if c == nil {
-		return "ko-KR"
+		return DetectSystemLocale()
 	}
 	c.mu.RLock()
 	v := c.Locale
 	c.mu.RUnlock()
 	if strings.TrimSpace(v) == "" {
-		return "ko-KR"
+		return DetectSystemLocale()
 	}
 	return v
+}
+
+// SetLocale updates the configured locale in a thread-safe manner.
+func (c *Config) SetLocale(locale string) {
+	if c == nil {
+		return
+	}
+	locale = strings.TrimSpace(locale)
+	if locale == "" {
+		locale = DetectSystemLocale()
+	}
+	c.mu.Lock()
+	c.Locale = locale
+	c.mu.Unlock()
 }
 
 // GetTimeZone은 설정된 시간대를 스레드 안전하게 반환한다.
@@ -277,8 +342,58 @@ func (c *Config) GetObsidianVaultDir() string {
 	return c.ObsidianVaultDir
 }
 
-// ConfigDir는 ~/.config/gemini-remote 경로를 반환한다.
-func ConfigDir() (string, error) {
+var (
+	profileMu     sync.RWMutex
+	activeProfile string
+)
+
+// NormalizeProfile은 프로필 이름을 검증·정규화한다. 빈 값이나 "default"는 기본 프로필("")을 뜻한다.
+func NormalizeProfile(raw string) (string, error) {
+	p := strings.TrimSpace(raw)
+	if p == "" || strings.EqualFold(p, "default") {
+		return "", nil
+	}
+	if len(p) > 32 {
+		return "", fmt.Errorf("프로필 이름이 너무 깁니다 (최대 32자): %q", p)
+	}
+	for _, r := range p {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_') {
+			return "", fmt.Errorf("프로필 이름은 영문자·숫자·'-'·'_'만 사용할 수 있습니다: %q", p)
+		}
+	}
+	return p, nil
+}
+
+// SetProfile은 현재 프로세스의 활성 프로필을 설정한다.
+func SetProfile(raw string) error {
+	norm, err := NormalizeProfile(raw)
+	if err != nil {
+		return err
+	}
+	profileMu.Lock()
+	activeProfile = norm
+	profileMu.Unlock()
+	return nil
+}
+
+// ActiveProfile은 현재 활성 프로필 이름을 반환한다(기본 프로필이면 빈 문자열).
+func ActiveProfile() string {
+	profileMu.RLock()
+	p := activeProfile
+	profileMu.RUnlock()
+	if p != "" {
+		return p
+	}
+	if env := strings.TrimSpace(os.Getenv("GEMINI_REMOTE_PROFILE")); env != "" {
+		if norm, err := NormalizeProfile(env); err == nil {
+			return norm
+		}
+	}
+	return ""
+}
+
+// DefaultConfigDir는 기본 프로필의 설정 디렉토리(~/.config/gemini-remote)를 반환한다.
+func DefaultConfigDir() (string, error) {
 	base := os.Getenv("XDG_CONFIG_HOME")
 	if base == "" {
 		home, err := os.UserHomeDir()
@@ -292,6 +407,48 @@ func ConfigDir() (string, error) {
 		return "", err
 	}
 	return dir, nil
+}
+
+// ConfigDir는 현재 활성 프로필의 설정 디렉토리를 반환한다.
+// 기본 프로필은 ~/.config/gemini-remote, 지정 프로필은 ~/.config/gemini-remote/profiles/<profile>다.
+func ConfigDir() (string, error) {
+	baseDir, err := DefaultConfigDir()
+	if err != nil {
+		return "", err
+	}
+	profile := ActiveProfile()
+	if profile == "" {
+		return baseDir, nil
+	}
+	dir := filepath.Join(baseDir, "profiles", profile)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+// ListProfiles는 기본 프로필("default")과 생성된 추가 프로필 목록을 반환한다.
+func ListProfiles() ([]string, error) {
+	baseDir, err := DefaultConfigDir()
+	if err != nil {
+		return nil, err
+	}
+	res := []string{"default"}
+	entries, err := os.ReadDir(filepath.Join(baseDir, "profiles"))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return res, nil
+		}
+		return nil, err
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			if norm, err := NormalizeProfile(e.Name()); err == nil && norm != "" {
+				res = append(res, norm)
+			}
+		}
+	}
+	return res, nil
 }
 
 // ConfigPath는 설정 파일 경로를 반환한다.
@@ -314,9 +471,14 @@ func TokenPath() (string, error) {
 
 // SocketPath는 로컬 IPC Unix 도메인 소켓 경로를 반환한다.
 func SocketPath() (string, error) {
+	profile := ActiveProfile()
+	sockName := "gemini-remote.sock"
+	if profile != "" {
+		sockName = fmt.Sprintf("gemini-remote-%s.sock", profile)
+	}
 	if runtimeDir := os.Getenv("XDG_RUNTIME_DIR"); runtimeDir != "" {
 		if st, err := os.Stat(runtimeDir); err == nil && st.IsDir() {
-			return filepath.Join(runtimeDir, "gemini-remote.sock"), nil
+			return filepath.Join(runtimeDir, sockName), nil
 		}
 	}
 	dir, err := ConfigDir()
@@ -379,7 +541,7 @@ func (c *Config) applyDefaults() {
 		c.AppVersion = DefaultAppVersion
 	}
 	if strings.TrimSpace(c.Locale) == "" {
-		c.Locale = "ko-KR"
+		c.Locale = DetectSystemLocale()
 	}
 	if strings.TrimSpace(c.TimeZone) == "" {
 		c.TimeZone = detectTimeZone()

@@ -392,6 +392,10 @@ func (s *Server) handlePatchPreferences(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
+	if _, hasLang := patch["language"]; hasLang && s.cfg != nil {
+		s.cfg.SetLocale(config.LocaleForLanguage(updated.Language))
+		_ = s.cfg.Save()
+	}
 	writeJSON(w, http.StatusOK, updated)
 }
 

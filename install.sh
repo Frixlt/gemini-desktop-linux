@@ -68,6 +68,7 @@ fi
 echo "[3/4] Installing binaries, icon, and .desktop entry..."
 install -Dm755 "$ROOT_DIR/gemini-remote" "$BIN_DIR/gemini-remote"
 install -Dm755 "$ROOT_DIR/ui/target/release/gemini-ui" "$BIN_DIR/gemini-ui"
+install -Dm755 "$ROOT_DIR/scripts/gemini-session.sh" "$BIN_DIR/gemini-session"
 install -Dm644 "$ROOT_DIR/assets/gemini-ui.svg" "$ICON_DIR/gemini-ui.svg"
 
 mkdir -p "$APP_DIR"

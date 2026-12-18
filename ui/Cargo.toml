@@ -4,7 +4,23 @@ version = "0.5.1"
 edition = "2024"
 
 [dependencies]
-iced = { version = "0.14.0", features = ["markdown", "highlighter", "svg", "image", "canvas", "tokio"] }
+# Отключаем `web-colors`, чтобы iced_wgpu использовал корректную sRGB-поверхность
+# (GAMMA_CORRECTION = true) и не давал двойную гамму / «забелённые» цвета на Vulkan+Wayland.
+iced = { version = "0.14.0", default-features = false, features = [
+    "wgpu",
+    "tiny-skia",
+    "crisp",
+    "thread-pool",
+    "linux-theme-detection",
+    "x11",
+    "wayland",
+    "markdown",
+    "highlighter",
+    "svg",
+    "image",
+    "canvas",
+    "tokio",
+] }
 tokio = { version = "1", features = ["net", "io-util", "sync", "time", "process"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
