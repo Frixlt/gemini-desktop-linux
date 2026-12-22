@@ -35,14 +35,14 @@ pub struct SwarmSummary {
     pub goal_line: String,
     #[serde(default)]
     pub head_seq: usize,
-    #[serde(default)]
+    #[serde(default, alias = "total_members")]
     pub member_count: usize,
-    #[serde(default)]
+    #[serde(default, alias = "active_members")]
     pub active_count: usize,
     #[serde(default)]
     pub stopped: bool,
     #[serde(default)]
-    pub updated_at: String,
+    pub updated_at: i64,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
@@ -95,6 +95,8 @@ pub struct SwarmPlan {
     pub stopped: bool,
     #[serde(default)]
     pub stop_reason: String,
+    #[serde(default)]
+    pub updated_at: i64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -122,11 +124,11 @@ pub struct SwarmMember {
     #[serde(default)]
     pub last_post_seq: usize,
     #[serde(default)]
-    pub last_post_at: String,
+    pub last_post_at: i64,
     #[serde(default)]
     pub wake_count: usize,
     #[serde(default)]
-    pub updated_at: String,
+    pub updated_at: i64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -134,7 +136,7 @@ pub struct SwarmBoardMessage {
     #[serde(default)]
     pub seq: usize,
     #[serde(default)]
-    pub timestamp: String,
+    pub timestamp: i64,
     #[serde(default)]
     pub author: String,
     #[serde(default)]
@@ -146,7 +148,7 @@ pub struct SwarmBoardMessage {
     #[serde(default, deserialize_with = "null_to_default")]
     pub mentions: Vec<String>,
     #[serde(default, deserialize_with = "null_to_default")]
-    pub screenshots: Vec<String>,
+    pub screenshots: Vec<SwarmScreenshotRef>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -259,5 +261,27 @@ pub async fn stop_swarm(swarm_id: String, reason: String) -> Result<String, Stri
         Ok(swarm_id)
     } else {
         Err("Failed to stop swarm".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deserializes_live_go_swarm_list_and_snapshot_json() {
+        let list_json = r#"{"max_per_profile":15,"profiles":[{"profile":"default","socket_path":"/tmp/a.sock","online":true,"active_slots":0,"limit":14}],"swarms":[{"swarm_id":"work-3-to-14","goal_title":"Test","goal_line":"Line","head_seq":1,"active_members":2,"total_members":3,"stopped":false,"updated_at":1797918078}],"total_active_slots":0,"total_capacity_slots":59}"#;
+        let list: SwarmListResponse = serde_json::from_str(list_json).expect("list parse");
+        assert_eq!(list.swarms.len(), 1);
+        assert_eq!(list.swarms[0].active_count, 2);
+        assert_eq!(list.swarms[0].member_count, 3);
+        assert_eq!(list.swarms[0].updated_at, 1797918078);
+
+        let snap_json = r#"{"swarm_id":"work-3-to-14","plan":{"goal":{"title":"G","line":"L"},"tasks":{"a1":"do x"},"threads":null,"stopped":false,"updated_at":1797918078},"head_seq":1,"members":[{"name":"a1","role":"QA","profile":"3","channels":["main"],"state":"working","last_post_at":1797918078,"updated_at":1797918078}],"messages":[{"seq":1,"timestamp":1797918078,"author":"a1","profile":"3","channel":"main","text":"hi","mentions":null,"screenshots":[{"path":"/tmp/a.png","caption":"shot","seq":1,"author":"a1"}]}],"screenshots":null,"channels":["main"],"profile_slots":{"3":{"profile":"3","active":1,"limit":15,"online":true}},"total_active":1,"total_capacity":59}"#;
+        let snap: SwarmSnapshot = serde_json::from_str(snap_json).expect("snapshot parse");
+        assert_eq!(snap.members.len(), 1);
+        assert_eq!(snap.messages.len(), 1);
+        assert_eq!(snap.messages[0].screenshots.len(), 1);
+        assert_eq!(snap.messages[0].timestamp, 1797918078);
     }
 }
