@@ -42,16 +42,18 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Treat Monothread (agent_direct_message) requests as agent mode,
-	// and default to the local PC when remote control is enabled and no target device is specified.
+	// and default any agent task (including cross-profile swarm workers) to the local PC
+	// when remote control is enabled and no explicit target device is specified.
 	if params.AgentDirectMessage {
 		params.AgentTask = true
-		if strings.TrimSpace(params.TargetDeviceID) == "" &&
-			s.cfg.IsRemoteEnabled() &&
-			strings.TrimSpace(s.cfg.DeviceID) != "" {
-			params.TargetDeviceID = s.cfg.DeviceID
-			if strings.TrimSpace(params.TargetDeviceName) == "" {
-				params.TargetDeviceName = s.cfg.DeviceName
-			}
+	}
+	if params.AgentTask &&
+		strings.TrimSpace(params.TargetDeviceID) == "" &&
+		s.cfg.IsRemoteEnabled() &&
+		strings.TrimSpace(s.cfg.DeviceID) != "" {
+		params.TargetDeviceID = s.cfg.DeviceID
+		if strings.TrimSpace(params.TargetDeviceName) == "" {
+			params.TargetDeviceName = s.cfg.DeviceName
 		}
 	}
 

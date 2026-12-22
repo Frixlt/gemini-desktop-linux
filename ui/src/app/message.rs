@@ -434,6 +434,8 @@ pub(crate) enum Message {
     RefreshSwarm,
     SelectSwarm(String),
     SetSwarmTab(crate::swarm_panel::SwarmTab),
+    ToggleSwarmDemo,
+    SwarmAnimTick,
     SetSwarmChannelFilter(Option<String>),
     SwarmPostDraftChanged(String),
     SubmitSwarmPost,

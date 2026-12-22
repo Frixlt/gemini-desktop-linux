@@ -153,6 +153,19 @@ impl App {
             subs.push(time::every(Duration::from_secs(1)).map(|_| Message::Tick));
         }
 
+        // Smooth 30 FPS bee-hive & timeline animation ONLY while the Swarm panel is visible
+        // on a visual tab (Hive or Overview) so idle CPU/GPU redraws stay at zero when closed.
+        if !cfg!(test)
+            && self.main_window.is_some()
+            && self.swarm.open
+            && matches!(
+                self.swarm.active_tab,
+                crate::swarm_panel::SwarmTab::Hive | crate::swarm_panel::SwarmTab::Overview
+            )
+        {
+            subs.push(time::every(Duration::from_millis(33)).map(|_| Message::SwarmAnimTick));
+        }
+
         // Run the low-frequency (700ms) pulse timer only when the window is visible and a conversation is active or settling.
         if self.main_window.is_some()
             && (self.has_any_in_progress_conversation() || self.has_active_pending_final_sync())

@@ -1,18 +1,27 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use iced::widget::{button, column, container, row, scrollable, space, text, text_input};
-use iced::{Alignment, Background, Border, Color, Element, Fill, Length};
+use iced::widget::{button, canvas, column, container, image, row, scrollable, space, text, text_input};
+use iced::{
+    Alignment, Background, Border, Color, ContentFit, Element, Fill, Length, Rectangle, Renderer,
+    Theme,
+};
 
 use crate::icons::Icon;
-use crate::ipc_swarm::{SwarmBoardMessage, SwarmListResponse, SwarmMember, SwarmSnapshot};
+use crate::ipc_swarm::{
+    SwarmBoardMessage, SwarmListResponse, SwarmMember, SwarmScreenshotRef, SwarmSnapshot,
+};
+use crate::swarm_viz::{
+    SwarmHiveCanvas, SwarmTimelineCanvas, build_demo_snapshot, profile_color, state_color,
+};
 use crate::theme::{font_medium, font_semibold};
 use crate::{App, Message, ghost_btn_style};
 
-pub const SWARM_PANEL_WIDTH: f32 = 388.0;
+pub const SWARM_PANEL_WIDTH: f32 = 420.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SwarmTab {
     #[default]
+    Hive,
     Overview,
     Board,
 }
@@ -21,6 +30,8 @@ pub enum SwarmTab {
 pub struct SwarmPanelState {
     pub open: bool,
     pub active_tab: SwarmTab,
+    pub demo_mode: bool,
+    pub anim_phase: f32,
     pub loading: bool,
     pub posting: bool,
     pub stopping: bool,
@@ -42,14 +53,13 @@ impl SwarmPanelState {
 }
 
 impl App {
-    /// Right-hand Swarm monitoring & peer-to-peer control panel (Overview + Board).
+    /// Right-hand Swarm monitoring, animated Bee Hive visualization & peer-to-peer control panel.
     pub(crate) fn view_swarm_panel(&self) -> Option<Element<'_, Message>> {
         if !self.swarm.open {
             return None;
         }
         let pal = &self.palette;
         let bg_sidebar = pal.bg_sidebar;
-        let bg_composer = pal.bg_composer;
         let bg_chip = pal.bg_chip;
         let bg_hover = pal.bg_hover;
         let border_subtle = pal.border_subtle;
@@ -59,30 +69,38 @@ impl App {
         let text_muted = pal.text_muted;
         let accent = pal.accent;
         let accent_soft = pal.accent_soft;
-        let success = pal.success;
         let danger = pal.danger;
+        let honey_gold = Color::from_rgb8(0xF5, 0xB8, 0x2E);
+        let honey_soft = Color::from_rgba8(0xF5, 0xB8, 0x2E, 0.16);
 
-        let active_slots = self
+        let demo_snap = self
             .swarm
-            .snapshot
-            .as_ref()
+            .demo_mode
+            .then(|| build_demo_snapshot(self.swarm.anim_phase));
+        let active_snap: Option<&SwarmSnapshot> = if let Some(ref ds) = demo_snap {
+            Some(ds)
+        } else {
+            self.swarm.snapshot.as_ref()
+        };
+
+        let active_slots = active_snap
             .map(|s| s.total_active)
             .unwrap_or(self.swarm.list.total_active_slots);
-        let capacity_slots = self
-            .swarm
-            .snapshot
-            .as_ref()
+        let capacity_slots = active_snap
             .map(|s| s.total_capacity)
             .unwrap_or(self.swarm.list.total_capacity_slots)
             .max(15);
-        let online_profiles = self
-            .swarm
-            .list
-            .profiles
-            .iter()
-            .filter(|p| p.online)
-            .count()
-            .max(1);
+        let online_profiles = if self.swarm.demo_mode {
+            4
+        } else {
+            self.swarm
+                .list
+                .profiles
+                .iter()
+                .filter(|p| p.online)
+                .count()
+                .max(1)
+        };
         let slot_text = if online_profiles > 1 {
             format!("{active_slots}/{capacity_slots} · {online_profiles} acc")
         } else {
@@ -96,14 +114,35 @@ impl App {
             text_secondary
         };
 
-        let is_stopped = self
-            .swarm
-            .snapshot
-            .as_ref()
-            .is_some_and(|s| s.plan.stopped);
-        let has_selected = self.swarm.selected_swarm_id.is_some();
+        let is_stopped = active_snap.is_some_and(|s| s.plan.stopped);
+        let has_selected = !self.swarm.demo_mode && self.swarm.selected_swarm_id.is_some();
+        let demo_on = self.swarm.demo_mode;
 
         let mut header_actions = row![
+            button(
+                text(if demo_on { "Demo ✓" } else { "Demo" })
+                    .size(11.0)
+                    .font(font_medium())
+                    .color(if demo_on { honey_gold } else { text_secondary }),
+            )
+            .on_press(Message::ToggleSwarmDemo)
+            .padding([4, 8])
+            .style(move |_, status| {
+                if demo_on {
+                    button::Style {
+                        background: Some(Background::Color(honey_soft)),
+                        text_color: honey_gold,
+                        border: Border {
+                            radius: 8.0.into(),
+                            width: 1.0,
+                            color: honey_gold,
+                        },
+                        ..button::Style::default()
+                    }
+                } else {
+                    ghost_btn_style(status, bg_hover, text_secondary, 8.0)
+                }
+            }),
             button(container(Icon::Refresh.view(14.5, text_secondary)).center(Fill))
                 .on_press(Message::RefreshSwarm)
                 .width(Length::Fixed(28.0))
@@ -176,8 +215,8 @@ impl App {
 
         let mut root_col = column![header].width(Fill).height(Fill);
 
-        // Swarm selector pills when multiple swarms exist.
-        if self.swarm.list.swarms.len() > 1 {
+        // Swarm selector pills when multiple live swarms exist.
+        if !self.swarm.demo_mode && self.swarm.list.swarms.len() > 1 {
             let mut selector_row = row![].spacing(6).align_y(Alignment::Center);
             for sw in self.swarm.list.swarms.iter().take(6) {
                 let selected = self.swarm.selected_swarm_id.as_deref() == Some(sw.swarm_id.as_str());
@@ -222,62 +261,46 @@ impl App {
             );
         }
 
-        // Tabs: Overview | Board (#head_seq)
+        // Tabs: Hive | Overview | Board (#head_seq)
+        let is_hive = self.swarm.active_tab == SwarmTab::Hive;
         let is_overview = self.swarm.active_tab == SwarmTab::Overview;
         let is_board = self.swarm.active_tab == SwarmTab::Board;
-        let board_label = match &self.swarm.snapshot {
+        let board_label = match active_snap {
             Some(snap) if snap.head_seq > 0 => format!("Board (#{})", snap.head_seq),
             _ => "Board".to_string(),
         };
 
+        let make_tab = |label: String, active: bool, tab: SwarmTab| {
+            button(
+                text(label)
+                    .size(12.0)
+                    .font(font_medium())
+                    .color(if active { text_primary } else { text_muted }),
+            )
+            .on_press(Message::SetSwarmTab(tab))
+            .padding([5, 10])
+            .style(move |_, status| {
+                if active {
+                    button::Style {
+                        background: Some(Background::Color(bg_chip)),
+                        text_color: text_primary,
+                        border: Border {
+                            radius: 8.0.into(),
+                            ..Border::default()
+                        },
+                        ..button::Style::default()
+                    }
+                } else {
+                    ghost_btn_style(status, bg_hover, text_muted, 8.0)
+                }
+            })
+        };
+
         let tabs = container(
             row![
-                button(
-                    text("Overview")
-                        .size(12.0)
-                        .font(font_medium())
-                        .color(if is_overview { text_primary } else { text_muted }),
-                )
-                .on_press(Message::SetSwarmTab(SwarmTab::Overview))
-                .padding([5, 10])
-                .style(move |_, status| {
-                    if is_overview {
-                        button::Style {
-                            background: Some(Background::Color(bg_chip)),
-                            text_color: text_primary,
-                            border: Border {
-                                radius: 8.0.into(),
-                                ..Border::default()
-                            },
-                            ..button::Style::default()
-                        }
-                    } else {
-                        ghost_btn_style(status, bg_hover, text_muted, 8.0)
-                    }
-                }),
-                button(
-                    text(board_label)
-                        .size(12.0)
-                        .font(font_medium())
-                        .color(if is_board { text_primary } else { text_muted }),
-                )
-                .on_press(Message::SetSwarmTab(SwarmTab::Board))
-                .padding([5, 10])
-                .style(move |_, status| {
-                    if is_board {
-                        button::Style {
-                            background: Some(Background::Color(bg_chip)),
-                            text_color: text_primary,
-                            border: Border {
-                                radius: 8.0.into(),
-                                ..Border::default()
-                            },
-                            ..button::Style::default()
-                        }
-                    } else {
-                        ghost_btn_style(status, bg_hover, text_muted, 8.0)
-                    }
-                }),
+                make_tab("Hive".to_string(), is_hive, SwarmTab::Hive),
+                make_tab("Overview".to_string(), is_overview, SwarmTab::Overview),
+                make_tab(board_label, is_board, SwarmTab::Board),
             ]
             .spacing(6),
         )
@@ -286,7 +309,9 @@ impl App {
 
         root_col = root_col.push(tabs);
 
-        if let Some(err) = &self.swarm.error {
+        if !self.swarm.demo_mode
+            && let Some(err) = &self.swarm.error
+        {
             root_col = root_col.push(
                 container(text(err.as_str()).size(11.5).color(danger))
                     .padding([6, 12])
@@ -294,10 +319,19 @@ impl App {
             );
         }
 
-        let body: Element<'_, Message> = match &self.swarm.snapshot {
-            Some(snap) if is_overview => self.view_swarm_overview(snap),
-            Some(snap) => self.view_swarm_board(snap),
-            None => self.view_swarm_empty(),
+        let body: Element<'_, Message> = if let Some(ds) = demo_snap {
+            match self.swarm.active_tab {
+                SwarmTab::Hive => self.view_swarm_hive_owned(ds),
+                SwarmTab::Overview => self.view_swarm_overview_owned(ds),
+                SwarmTab::Board => self.view_swarm_board_owned(ds),
+            }
+        } else {
+            match (&self.swarm.snapshot, self.swarm.active_tab) {
+                (snap, SwarmTab::Hive) => self.view_swarm_hive(snap.as_ref()),
+                (Some(snap), SwarmTab::Overview) => self.view_swarm_overview(snap),
+                (Some(snap), SwarmTab::Board) => self.view_swarm_board(snap),
+                (None, _) => self.view_swarm_empty(),
+            }
         };
 
         root_col = root_col.push(container(body).width(Fill).height(Fill));
@@ -322,8 +356,473 @@ impl App {
                 ..container::Style::default()
             });
 
-        let _ = (bg_composer, success);
         Some(row![divider, panel].height(Fill).into())
+    }
+
+    fn view_swarm_hive<'a>(&'a self, snap: Option<&'a SwarmSnapshot>) -> Element<'a, Message> {
+        let pal = &self.palette;
+        let bg_sidebar = pal.bg_sidebar;
+        let bg_composer = pal.bg_composer;
+        let border_subtle = pal.border_subtle;
+        let text_primary = pal.text_primary;
+        let text_secondary = pal.text_secondary;
+        let text_muted = pal.text_muted;
+        let accent = pal.accent;
+        let success = pal.success;
+        let danger = pal.danger;
+
+        let hive_canvas = container(
+            canvas(SwarmHiveCanvas {
+                snap,
+                phase: self.swarm.anim_phase,
+                bg: bg_sidebar,
+                bg_card: bg_composer,
+                border: border_subtle,
+                text_primary,
+                text_muted,
+                accent,
+                success,
+                danger,
+                compact: false,
+            })
+            .width(Fill)
+            .height(Length::Fixed(288.0)),
+        )
+        .width(Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(bg_composer)),
+            border: Border {
+                radius: 12.0.into(),
+                width: 1.0,
+                color: border_subtle,
+            },
+            ..container::Style::default()
+        });
+
+        let mut content = column![hive_canvas].spacing(10).padding([8, 12]).width(Fill);
+
+        // Metrics + profile legend strip
+        if let Some(s) = snap {
+            let working_n = s.members.iter().filter(|m| m.state == "working").count();
+            let total_wakes: usize = s.members.iter().map(|m| m.wake_count).sum();
+            let stats_row = row![
+                self.swarm_stat_pill("Agents", format!("{}/{}", working_n, s.members.len()), success),
+                self.swarm_stat_pill("Msgs", format!("#{}", s.head_seq), accent),
+                self.swarm_stat_pill("Wakes", total_wakes.to_string(), Color::from_rgb8(0xF5, 0xB8, 0x2E)),
+            ]
+            .spacing(6)
+            .width(Fill);
+            content = content.push(stats_row);
+
+            // Profile color legend
+            if !s.profile_slots.is_empty() {
+                let mut legend = row![].spacing(8).align_y(Alignment::Center);
+                for slot in s.profile_slots.values() {
+                    let pcol = profile_color(&slot.profile);
+                    legend = legend.push(
+                        row![
+                            container(space::horizontal())
+                                .width(Length::Fixed(8.0))
+                                .height(Length::Fixed(8.0))
+                                .style(move |_| container::Style {
+                                    background: Some(Background::Color(pcol)),
+                                    border: Border {
+                                        radius: 4.0.into(),
+                                        ..Border::default()
+                                    },
+                                    ..container::Style::default()
+                                }),
+                            text(format!("{} ({}/{})", slot.profile, slot.active, slot.limit))
+                                .size(10.5)
+                                .color(text_secondary),
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
+                    );
+                }
+                content = content.push(
+                    scrollable(legend).direction(scrollable::Direction::Horizontal(
+                        scrollable::Scrollbar::new().width(3).scroller_width(3),
+                    )),
+                );
+            }
+
+            // Swimlane Activity Timeline
+            let timeline_h = (32.0 + (s.members.len().max(1) as f32) * 26.0).clamp(84.0, 220.0);
+            content = content.push(
+                text("Activity Timeline (● post  ◆ @mention)")
+                    .size(11.0)
+                    .font(font_semibold())
+                    .color(text_secondary),
+            );
+            content = content.push(
+                container(
+                    canvas(SwarmTimelineCanvas {
+                        snap: s,
+                        phase: self.swarm.anim_phase,
+                        bg_card: bg_composer,
+                        border: border_subtle,
+                        text_primary,
+                        text_muted,
+                        accent,
+                        success,
+                        danger,
+                    })
+                    .width(Fill)
+                    .height(Length::Fixed(timeline_h)),
+                )
+                .width(Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(bg_composer)),
+                    border: Border {
+                        radius: 10.0.into(),
+                        width: 1.0,
+                        color: border_subtle,
+                    },
+                    ..container::Style::default()
+                }),
+            );
+        } else {
+            content = content.push(
+                container(
+                    column![
+                        text("Hive idle — click Demo above to preview animated multi-account bees")
+                            .size(11.5)
+                            .color(text_secondary),
+                        text("Or start a live swarm via gemini_remote_run(swarm_id=..., profile=\"1,3,4\").")
+                            .size(11.0)
+                            .color(text_muted),
+                    ]
+                    .spacing(4),
+                )
+                .padding(10)
+                .width(Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(bg_composer)),
+                    border: Border {
+                        radius: 10.0.into(),
+                        width: 1.0,
+                        color: border_subtle,
+                    },
+                    ..container::Style::default()
+                }),
+            );
+        }
+
+        scrollable(content).width(Fill).height(Fill).into()
+    }
+
+    /// Owned-snapshot wrappers for Demo mode so we can render the exact same widgets without borrowing self.
+    fn view_swarm_hive_owned(&self, snap: SwarmSnapshot) -> Element<'_, Message> {
+        let pal = &self.palette;
+        let bg_sidebar = pal.bg_sidebar;
+        let bg_composer = pal.bg_composer;
+        let border_subtle = pal.border_subtle;
+        let text_primary = pal.text_primary;
+        let text_secondary = pal.text_secondary;
+        let text_muted = pal.text_muted;
+        let accent = pal.accent;
+        let success = pal.success;
+        let danger = pal.danger;
+
+        let working_n = snap.members.iter().filter(|m| m.state == "working").count();
+        let total_wakes: usize = snap.members.iter().map(|m| m.wake_count).sum();
+        let timeline_h = (32.0 + (snap.members.len().max(1) as f32) * 26.0).clamp(84.0, 220.0);
+
+        let hive_snap = snap.clone();
+        let hive_canvas = container(
+            canvas(OwnedSwarmHiveCanvas {
+                snap: hive_snap,
+                phase: self.swarm.anim_phase,
+                bg: bg_sidebar,
+                bg_card: bg_composer,
+                border: border_subtle,
+                text_primary,
+                text_muted,
+                accent,
+                success,
+                danger,
+                compact: false,
+            })
+            .width(Fill)
+            .height(Length::Fixed(288.0)),
+        )
+        .width(Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(bg_composer)),
+            border: Border {
+                radius: 12.0.into(),
+                width: 1.0,
+                color: border_subtle,
+            },
+            ..container::Style::default()
+        });
+
+        let stats_row = row![
+            self.swarm_stat_pill("Agents", format!("{}/{}", working_n, snap.members.len()), success),
+            self.swarm_stat_pill("Msgs", format!("#{}", snap.head_seq), accent),
+            self.swarm_stat_pill("Wakes", total_wakes.to_string(), Color::from_rgb8(0xF5, 0xB8, 0x2E)),
+        ]
+        .spacing(6)
+        .width(Fill);
+
+        let mut legend = row![].spacing(8).align_y(Alignment::Center);
+        for slot in snap.profile_slots.values() {
+            let pcol = profile_color(&slot.profile);
+            legend = legend.push(
+                row![
+                    container(space::horizontal())
+                        .width(Length::Fixed(8.0))
+                        .height(Length::Fixed(8.0))
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(pcol)),
+                            border: Border {
+                                radius: 4.0.into(),
+                                ..Border::default()
+                            },
+                            ..container::Style::default()
+                        }),
+                    text(format!("{} ({}/{})", slot.profile, slot.active, slot.limit))
+                        .size(10.5)
+                        .color(text_secondary),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            );
+        }
+
+        let timeline_canvas = container(
+            canvas(OwnedSwarmTimelineCanvas {
+                snap,
+                phase: self.swarm.anim_phase,
+                bg_card: bg_composer,
+                border: border_subtle,
+                text_primary,
+                text_muted,
+                accent,
+                success,
+                danger,
+            })
+            .width(Fill)
+            .height(Length::Fixed(timeline_h)),
+        )
+        .width(Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(bg_composer)),
+            border: Border {
+                radius: 10.0.into(),
+                width: 1.0,
+                color: border_subtle,
+            },
+            ..container::Style::default()
+        });
+
+        let content = column![
+            hive_canvas,
+            stats_row,
+            scrollable(legend).direction(scrollable::Direction::Horizontal(
+                scrollable::Scrollbar::new().width(3).scroller_width(3),
+            )),
+            text("Activity Timeline (● post  ◆ @mention)")
+                .size(11.0)
+                .font(font_semibold())
+                .color(text_secondary),
+            timeline_canvas,
+        ]
+        .spacing(10)
+        .padding([8, 12])
+        .width(Fill);
+
+        scrollable(content).width(Fill).height(Fill).into()
+    }
+
+    fn view_swarm_overview_owned(&self, snap: SwarmSnapshot) -> Element<'_, Message> {
+        let pal = &self.palette;
+        let bg_composer = pal.bg_composer;
+        let border_subtle = pal.border_subtle;
+        let text_primary = pal.text_primary;
+        let text_strong = pal.text_strong;
+        let text_secondary = pal.text_secondary;
+        let text_muted = pal.text_muted;
+        let accent = pal.accent;
+        let success = pal.success;
+        let danger = pal.danger;
+
+        let mut content = column![].spacing(10).padding([8, 12]).width(Fill);
+        let title = snap
+            .plan
+            .goal
+            .as_ref()
+            .map(|g| g.title.clone())
+            .unwrap_or_else(|| snap.swarm_id.clone());
+        let line = snap
+            .plan
+            .goal
+            .as_ref()
+            .map(|g| g.line.clone())
+            .unwrap_or_default();
+
+        content = content.push(
+            container(
+                column![
+                    text(title).size(13.0).font(font_semibold()).color(text_strong),
+                    text(line).size(11.5).color(text_secondary),
+                ]
+                .spacing(4),
+            )
+            .padding(10)
+            .width(Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(bg_composer)),
+                border: Border {
+                    radius: 10.0.into(),
+                    width: 1.0,
+                    color: border_subtle,
+                },
+                ..container::Style::default()
+            }),
+        );
+
+        content = content.push(
+            text(format!("Roster ({})", snap.members.len()))
+                .size(11.5)
+                .font(font_semibold())
+                .color(text_secondary),
+        );
+        for m in snap.members {
+            let scol = state_color(&m.state, accent, success, danger, text_muted);
+            let pcol = profile_color(&m.profile);
+            content = content.push(
+                container(
+                    row![
+                        container(space::horizontal())
+                            .width(Length::Fixed(7.0))
+                            .height(Length::Fixed(7.0))
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(scol)),
+                                border: Border {
+                                    radius: 4.0.into(),
+                                    ..Border::default()
+                                },
+                                ..container::Style::default()
+                            }),
+                        text(format!("@{}", m.name))
+                            .size(12.0)
+                            .font(font_semibold())
+                            .color(text_primary),
+                        text(m.role).size(11.0).color(text_secondary),
+                        space::horizontal(),
+                        text(format!("[{}]", m.profile)).size(10.5).color(pcol),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .padding([7, 9])
+                .width(Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(bg_composer)),
+                    border: Border {
+                        radius: 9.0.into(),
+                        width: 1.0,
+                        color: border_subtle,
+                    },
+                    ..container::Style::default()
+                }),
+            );
+        }
+
+        scrollable(content).width(Fill).height(Fill).into()
+    }
+
+    fn view_swarm_board_owned(&self, snap: SwarmSnapshot) -> Element<'_, Message> {
+        let pal = &self.palette;
+        let bg_composer = pal.bg_composer;
+        let border_subtle = pal.border_subtle;
+        let text_primary = pal.text_primary;
+        let text_secondary = pal.text_secondary;
+        let text_muted = pal.text_muted;
+        let accent = pal.accent;
+
+        let mut feed = column![].spacing(7).padding([8, 12]).width(Fill);
+        for msg in snap.messages {
+            let pcol = profile_color(&msg.profile);
+            let mentions = msg
+                .mentions
+                .iter()
+                .map(|m| format!("@{m}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let mut card = column![
+                row![
+                    text(format!("#{}", msg.seq))
+                        .size(10.5)
+                        .font(font_medium())
+                        .color(accent),
+                    text(format!("@{}", msg.author))
+                        .size(11.5)
+                        .font(font_semibold())
+                        .color(text_primary),
+                    text(format!("[{}]", msg.profile)).size(10.5).color(pcol),
+                    text(format!("#{}", msg.channel))
+                        .size(10.5)
+                        .color(text_muted),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+                text(msg.text).size(11.5).color(text_secondary),
+            ]
+            .spacing(4);
+            if !mentions.is_empty() {
+                card = card.push(text(mentions).size(10.5).color(accent));
+            }
+            feed = feed.push(
+                container(card)
+                    .padding([7, 9])
+                    .width(Fill)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(bg_composer)),
+                        border: Border {
+                            radius: 8.0.into(),
+                            width: 1.0,
+                            color: border_subtle,
+                        },
+                        ..container::Style::default()
+                    }),
+            );
+        }
+
+        scrollable(feed).width(Fill).height(Fill).into()
+    }
+
+    fn swarm_stat_pill<'a>(
+        &'a self,
+        label: &'a str,
+        value: String,
+        val_color: Color,
+    ) -> Element<'a, Message> {
+        let bg_composer = self.palette.bg_composer;
+        let border_subtle = self.palette.border_subtle;
+        let text_muted = self.palette.text_muted;
+        container(
+            column![
+                text(label).size(10.0).color(text_muted),
+                text(value).size(13.0).font(font_semibold()).color(val_color),
+            ]
+            .spacing(2)
+            .align_x(Alignment::Center),
+        )
+        .padding([6, 8])
+        .width(Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(bg_composer)),
+            border: Border {
+                radius: 9.0.into(),
+                width: 1.0,
+                color: border_subtle,
+            },
+            ..container::Style::default()
+        })
+        .into()
     }
 
     fn view_swarm_empty(&self) -> Element<'_, Message> {
@@ -343,7 +842,7 @@ impl App {
             .size(13.0)
             .font(font_medium())
             .color(text_secondary),
-            text("Start a swarm via MCP (gemini_remote_run with swarm_id) or connect an external orchestrator via --swarm-hub.")
+            text("Start a swarm via MCP (gemini_remote_run with swarm_id) or click Demo above to preview the animated Bee Hive.")
                 .size(11.5)
                 .color(text_muted),
         ]
@@ -403,9 +902,9 @@ impl App {
 
     fn view_swarm_overview<'a>(&'a self, snap: &'a SwarmSnapshot) -> Element<'a, Message> {
         let pal = &self.palette;
+        let bg_sidebar = pal.bg_sidebar;
         let bg_composer = pal.bg_composer;
         let bg_chip = pal.bg_chip;
-        let bg_hover = pal.bg_hover;
         let border_subtle = pal.border_subtle;
         let text_primary = pal.text_primary;
         let text_strong = pal.text_strong;
@@ -416,6 +915,37 @@ impl App {
         let danger = pal.danger;
 
         let mut content = column![].spacing(10).padding([8, 12]).width(Fill);
+
+        // Compact live Bee Hive preview right at the top of Overview
+        content = content.push(
+            container(
+                canvas(SwarmHiveCanvas {
+                    snap: Some(snap),
+                    phase: self.swarm.anim_phase,
+                    bg: bg_sidebar,
+                    bg_card: bg_composer,
+                    border: border_subtle,
+                    text_primary,
+                    text_muted,
+                    accent,
+                    success,
+                    danger,
+                    compact: true,
+                })
+                .width(Fill)
+                .height(Length::Fixed(158.0)),
+            )
+            .width(Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(bg_composer)),
+                border: Border {
+                    radius: 10.0.into(),
+                    width: 1.0,
+                    color: border_subtle,
+                },
+                ..container::Style::default()
+            }),
+        );
 
         // Goal card
         let goal_title = snap
@@ -468,7 +998,11 @@ impl App {
         if !snap.profile_slots.is_empty() {
             let mut pools = row![].spacing(6).align_y(Alignment::Center);
             for slot in snap.profile_slots.values() {
-                let dot_color = if slot.online { success } else { text_muted };
+                let dot_color = if slot.online {
+                    profile_color(&slot.profile)
+                } else {
+                    text_muted
+                };
                 pools = pools.push(
                     container(
                         row![
@@ -572,7 +1106,7 @@ impl App {
             }
         }
 
-        // Screenshots
+        // Screenshots with inline thumbnails when file exists locally
         if !snap.screenshots.is_empty() {
             content = content.push(
                 text(format!("Screenshots ({})", snap.screenshots.len()))
@@ -581,32 +1115,88 @@ impl App {
                     .color(text_secondary),
             );
             for shot in snap.screenshots.iter().rev().take(8) {
-                let label = if shot.caption.is_empty() {
-                    shot.path.clone()
-                } else {
-                    shot.caption.clone()
-                };
-                let p = PathBuf::from(&shot.path);
-                content = content.push(
-                    button(
-                        row![
-                            Icon::Image.view(13.0, accent),
-                            text(format!("#{} {}", shot.seq, label))
-                                .size(11.5)
-                                .color(text_primary),
-                        ]
-                        .spacing(6)
-                        .align_y(Alignment::Center),
-                    )
-                    .on_press(Message::OpenLocalFile(p))
-                    .padding([5, 8])
-                    .width(Fill)
-                    .style(move |_, status| ghost_btn_style(status, bg_hover, text_primary, 8.0)),
-                );
+                content = content.push(self.view_swarm_screenshot_card(shot));
             }
         }
 
         scrollable(content).width(Fill).height(Fill).into()
+    }
+
+    fn view_swarm_screenshot_card<'a>(
+        &'a self,
+        shot: &'a SwarmScreenshotRef,
+    ) -> Element<'a, Message> {
+        let pal = &self.palette;
+        let bg_composer = pal.bg_composer;
+        let bg_hover = pal.bg_hover;
+        let border_subtle = pal.border_subtle;
+        let text_primary = pal.text_primary;
+        let text_muted = pal.text_muted;
+        let accent = pal.accent;
+
+        let label = if shot.caption.is_empty() {
+            shot.path.clone()
+        } else {
+            shot.caption.clone()
+        };
+        let p = PathBuf::from(&shot.path);
+        let exists = !shot.path.is_empty() && Path::new(&shot.path).is_file();
+
+        let mut card_col = column![].spacing(5);
+        if exists {
+            let handle = image::Handle::from_path(&p);
+            card_col = card_col.push(
+                container(
+                    image(handle)
+                        .width(Fill)
+                        .height(Length::Fixed(132.0))
+                        .content_fit(ContentFit::Cover),
+                )
+                .width(Fill)
+                .style(move |_| container::Style {
+                    border: Border {
+                        radius: 7.0.into(),
+                        width: 1.0,
+                        color: border_subtle,
+                    },
+                    ..container::Style::default()
+                }),
+            );
+        }
+
+        let author_tag = if shot.author.is_empty() {
+            String::new()
+        } else {
+            format!(" · @{}", shot.author)
+        };
+        card_col = card_col.push(
+            row![
+                Icon::Image.view(13.0, accent),
+                text(format!("#{}{author_tag}  {label}", shot.seq))
+                    .size(11.0)
+                    .color(if exists { text_primary } else { text_muted }),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        );
+
+        button(card_col)
+            .on_press(Message::OpenLocalFile(p))
+            .padding(7)
+            .width(Fill)
+            .style(move |_, status| {
+                let mut st = ghost_btn_style(status, bg_hover, text_primary, 9.0);
+                if st.background.is_none() {
+                    st.background = Some(Background::Color(bg_composer));
+                }
+                st.border = Border {
+                    radius: 9.0.into(),
+                    width: 1.0,
+                    color: border_subtle,
+                };
+                st
+            })
+            .into()
     }
 
     fn view_swarm_member_row<'a>(&'a self, member: &'a SwarmMember) -> Element<'a, Message> {
@@ -621,12 +1211,8 @@ impl App {
         let success = pal.success;
         let danger = pal.danger;
 
-        let dot_color = match member.state.as_str() {
-            "working" => success,
-            "waiting" => accent,
-            "failed" => danger,
-            _ => text_muted,
-        };
+        let dot_color = state_color(&member.state, accent, success, danger, text_muted);
+        let pcol = profile_color(&member.profile);
 
         let meta = format!(
             "{} · [{}] · #{} · wakes:{}",
@@ -665,7 +1251,7 @@ impl App {
             ]
             .spacing(6)
             .align_y(Alignment::Center),
-            text(meta).size(10.5).color(text_muted),
+            text(meta).size(10.5).color(pcol),
         ]
         .spacing(2);
 
@@ -701,7 +1287,6 @@ impl App {
         let bg_composer = pal.bg_composer;
         let bg_hover = pal.bg_hover;
         let border_subtle = pal.border_subtle;
-        let text_primary = pal.text_primary;
         let text_secondary = pal.text_secondary;
         let text_muted = pal.text_muted;
         let accent = pal.accent;
@@ -818,7 +1403,6 @@ impl App {
             ..container::Style::default()
         });
 
-        let _ = text_primary;
         column![
             container(scrollable(ch_row).direction(scrollable::Direction::Horizontal(
                 scrollable::Scrollbar::new().width(3).scroller_width(3),
@@ -841,21 +1425,23 @@ impl App {
         let text_secondary = pal.text_secondary;
         let text_muted = pal.text_muted;
         let accent = pal.accent;
+        let pcol = profile_color(&msg.profile);
 
         let profile_tag = if msg.profile.is_empty() {
             String::new()
         } else {
-            format!(" [{}]", msg.profile)
+            format!("[{}]", msg.profile)
         };
         let header = row![
             text(format!("#{}", msg.seq))
                 .size(10.5)
                 .font(font_medium())
                 .color(accent),
-            text(format!("@{}{}", msg.author, profile_tag))
+            text(format!("@{}", msg.author))
                 .size(11.5)
                 .font(font_semibold())
                 .color(text_primary),
+            text(profile_tag).size(10.5).color(pcol),
             text(format!("#{}", msg.channel))
                 .size(10.5)
                 .color(text_muted),
@@ -880,6 +1466,10 @@ impl App {
             card = card.push(text(mentions).size(10.5).color(accent));
         }
 
+        for shot in msg.screenshots.iter().take(3) {
+            card = card.push(self.view_swarm_screenshot_card(shot));
+        }
+
         container(card)
             .padding([7, 9])
             .width(Fill)
@@ -893,5 +1483,89 @@ impl App {
                 ..container::Style::default()
             })
             .into()
+    }
+}
+
+struct OwnedSwarmHiveCanvas {
+    snap: SwarmSnapshot,
+    phase: f32,
+    bg: Color,
+    bg_card: Color,
+    border: Color,
+    text_primary: Color,
+    text_muted: Color,
+    accent: Color,
+    success: Color,
+    danger: Color,
+    compact: bool,
+}
+
+impl<Message> canvas::Program<Message> for OwnedSwarmHiveCanvas {
+    type State = ();
+
+    fn draw(
+        &self,
+        state: &Self::State,
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        cursor: iced::mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let prog = SwarmHiveCanvas {
+            snap: Some(&self.snap),
+            phase: self.phase,
+            bg: self.bg,
+            bg_card: self.bg_card,
+            border: self.border,
+            text_primary: self.text_primary,
+            text_muted: self.text_muted,
+            accent: self.accent,
+            success: self.success,
+            danger: self.danger,
+            compact: self.compact,
+        };
+        <SwarmHiveCanvas<'_> as canvas::Program<Message>>::draw(
+            &prog, state, renderer, theme, bounds, cursor,
+        )
+    }
+}
+
+struct OwnedSwarmTimelineCanvas {
+    snap: SwarmSnapshot,
+    phase: f32,
+    bg_card: Color,
+    border: Color,
+    text_primary: Color,
+    text_muted: Color,
+    accent: Color,
+    success: Color,
+    danger: Color,
+}
+
+impl<Message> canvas::Program<Message> for OwnedSwarmTimelineCanvas {
+    type State = ();
+
+    fn draw(
+        &self,
+        state: &Self::State,
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        cursor: iced::mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let prog = SwarmTimelineCanvas {
+            snap: &self.snap,
+            phase: self.phase,
+            bg_card: self.bg_card,
+            border: self.border,
+            text_primary: self.text_primary,
+            text_muted: self.text_muted,
+            accent: self.accent,
+            success: self.success,
+            danger: self.danger,
+        };
+        <SwarmTimelineCanvas<'_> as canvas::Program<Message>>::draw(
+            &prog, state, renderer, theme, bounds, cursor,
+        )
     }
 }

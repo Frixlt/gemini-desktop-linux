@@ -1,0 +1,1009 @@
+use std::collections::{BTreeMap, HashMap};
+use std::f32::consts::{PI, TAU};
+
+use iced::alignment::{Horizontal, Vertical};
+use iced::mouse;
+use iced::widget::canvas::{self, Geometry, LineCap, LineJoin, Path, Stroke};
+use iced::{Color, Point, Rectangle, Renderer, Size, Theme};
+
+use crate::ipc_swarm::{
+    SwarmBoardMessage, SwarmMember, SwarmPlan, SwarmPlanGoal, SwarmPlanThread, SwarmProfileSlot,
+    SwarmSnapshot,
+};
+use crate::theme::{font_medium, font_semibold};
+
+/// Deterministic accent color per account profile so cross-account bees & nodes are easy to tell apart.
+pub fn profile_color(profile: &str) -> Color {
+    match profile.trim() {
+        "" | "default" | "1" => Color::from_rgb8(0xF5, 0xB8, 0x2E), // Honey gold (acc 1)
+        "2" => Color::from_rgb8(0x38, 0xBD, 0xF8),                  // Sky cyan (acc 2)
+        "3" => Color::from_rgb8(0x34, 0xD3, 0x99),                  // Emerald mint (acc 3)
+        "4" => Color::from_rgb8(0xA7, 0x8B, 0xFA),                  // Violet (acc 4)
+        "5" => Color::from_rgb8(0xFB, 0x71, 0x85),                  // Rose (acc 5)
+        other => {
+            let hash = other.bytes().fold(0u32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u32));
+            let palette = [
+                Color::from_rgb8(0xF5, 0xB8, 0x2E),
+                Color::from_rgb8(0x38, 0xBD, 0xF8),
+                Color::from_rgb8(0x34, 0xD3, 0x99),
+                Color::from_rgb8(0xA7, 0x8B, 0xFA),
+                Color::from_rgb8(0xFB, 0x92, 0x3C),
+            ];
+            palette[(hash as usize) % palette.len()]
+        }
+    }
+}
+
+pub fn state_color(state: &str, accent: Color, success: Color, danger: Color, muted: Color) -> Color {
+    match state {
+        "working" => success,
+        "waiting" => accent,
+        "failed" | "error" => danger,
+        _ => muted,
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SwarmEdge {
+    pub from_idx: Option<usize>, // None => Central Hive Hub
+    pub to_idx: Option<usize>,   // None => Central Hive Hub
+    #[allow(dead_code)]
+    pub seq: usize,
+    pub profile: String,
+}
+
+/// Extract directed communication arcs from recent board messages.
+pub fn extract_edges(snap: &SwarmSnapshot) -> Vec<SwarmEdge> {
+    let mut name_to_idx: HashMap<String, usize> = HashMap::new();
+    for (i, m) in snap.members.iter().enumerate() {
+        name_to_idx.insert(m.name.to_lowercase(), i);
+    }
+
+    let mut edges = Vec::new();
+    for msg in snap.messages.iter().rev().take(18).rev() {
+        let from_idx = name_to_idx.get(&msg.author.to_lowercase()).copied();
+        if msg.mentions.is_empty() {
+            edges.push(SwarmEdge {
+                from_idx,
+                to_idx: None,
+                seq: msg.seq,
+                profile: msg.profile.clone(),
+            });
+        } else {
+            for target in &msg.mentions {
+                let to_idx = name_to_idx.get(&target.to_lowercase()).copied();
+                if from_idx != to_idx {
+                    edges.push(SwarmEdge {
+                        from_idx,
+                        to_idx,
+                        seq: msg.seq,
+                        profile: msg.profile.clone(),
+                    });
+                }
+            }
+        }
+    }
+    edges
+}
+
+/// Build a rich multi-account demo snapshot so users can preview the animated Bee Hive & Timeline anytime.
+pub fn build_demo_snapshot(phase: f32) -> SwarmSnapshot {
+    let tick = (phase * 0.45) as usize;
+    let working_cycle = tick % 5;
+
+    let mut profile_slots = BTreeMap::new();
+    for (p, active) in [("default", 2usize), ("2", 1), ("3", 2), ("4", 1)] {
+        profile_slots.insert(
+            p.to_string(),
+            SwarmProfileSlot {
+                profile: p.to_string(),
+                active,
+                limit: 15,
+                online: true,
+            },
+        );
+    }
+
+    let state_for = |idx: usize| -> String {
+        if idx == 0 || idx == working_cycle || idx == (working_cycle + 2) % 5 {
+            "working".to_string()
+        } else {
+            "waiting".to_string()
+        }
+    };
+
+    let members = vec![
+        SwarmMember {
+            name: "queen-1".to_string(),
+            role: "Orchestrator".to_string(),
+            profile: "default".to_string(),
+            state: state_for(0),
+            channels: vec!["main".into(), "plan".into()],
+            last_post_seq: 9,
+            wake_count: 4,
+            ..Default::default()
+        },
+        SwarmMember {
+            name: "coder-3".to_string(),
+            role: "Rust UI".to_string(),
+            profile: "3".to_string(),
+            state: state_for(1),
+            channels: vec!["main".into(), "ui".into()],
+            last_post_seq: 8,
+            wake_count: 3,
+            ..Default::default()
+        },
+        SwarmMember {
+            name: "backend-3".to_string(),
+            role: "Go Daemon".to_string(),
+            profile: "3".to_string(),
+            state: state_for(2),
+            channels: vec!["main".into(), "ipc".into()],
+            last_post_seq: 7,
+            wake_count: 2,
+            ..Default::default()
+        },
+        SwarmMember {
+            name: "qa-4".to_string(),
+            role: "Verifier".to_string(),
+            profile: "4".to_string(),
+            state: state_for(3),
+            channels: vec!["main".into(), "qa".into()],
+            last_post_seq: 6,
+            wake_count: 3,
+            ..Default::default()
+        },
+        SwarmMember {
+            name: "reviewer-2".to_string(),
+            role: "Audit".to_string(),
+            profile: "2".to_string(),
+            state: state_for(4),
+            channels: vec!["main".into(), "qa".into()],
+            last_post_seq: 5,
+            wake_count: 2,
+            ..Default::default()
+        },
+    ];
+
+    let messages = vec![
+        SwarmBoardMessage {
+            seq: 1,
+            author: "queen-1".into(),
+            profile: "default".into(),
+            channel: "main".into(),
+            text: "Dispatching Hive UI canvas + IPC sync across accounts 1, 2, 3, 4.".into(),
+            mentions: vec!["coder-3".into(), "backend-3".into()],
+            ..Default::default()
+        },
+        SwarmBoardMessage {
+            seq: 2,
+            author: "backend-3".into(),
+            profile: "3".into(),
+            channel: "ipc".into(),
+            text: "Unix socket /v1/swarms streaming live int64 timestamps & slot pools.".into(),
+            mentions: vec!["coder-3".into()],
+            ..Default::default()
+        },
+        SwarmBoardMessage {
+            seq: 3,
+            author: "coder-3".into(),
+            profile: "3".into(),
+            channel: "ui".into(),
+            text: "Honeycomb grid + flapping vector bees flying along Bezier trails ready.".into(),
+            mentions: vec!["qa-4".into()],
+            ..Default::default()
+        },
+        SwarmBoardMessage {
+            seq: 4,
+            author: "qa-4".into(),
+            profile: "4".into(),
+            channel: "qa".into(),
+            text: "Running 181 Rust tests + clippy -D warnings on swarm_viz.".into(),
+            mentions: vec!["reviewer-2".into()],
+            ..Default::default()
+        },
+        SwarmBoardMessage {
+            seq: 5,
+            author: "reviewer-2".into(),
+            profile: "2".into(),
+            channel: "qa".into(),
+            text: "Zero idle redraws verified when Swarm panel is closed.".into(),
+            mentions: vec!["queen-1".into()],
+            ..Default::default()
+        },
+        SwarmBoardMessage {
+            seq: 6,
+            author: "qa-4".into(),
+            profile: "4".into(),
+            channel: "main".into(),
+            text: "Timeline swimlanes + inline screenshot thumbnails checked OK.".into(),
+            mentions: vec!["queen-1".into(), "coder-3".into()],
+            ..Default::default()
+        },
+        SwarmBoardMessage {
+            seq: 7,
+            author: "backend-3".into(),
+            profile: "3".into(),
+            channel: "main".into(),
+            text: "All 4 account pools healthy (6/60 slots active).".into(),
+            mentions: vec!["queen-1".into()],
+            ..Default::default()
+        },
+        SwarmBoardMessage {
+            seq: 8,
+            author: "coder-3".into(),
+            profile: "3".into(),
+            channel: "ui".into(),
+            text: "Pollen trails & Queen Bee crown animation tuned at 30 FPS.".into(),
+            mentions: vec!["queen-1".into()],
+            ..Default::default()
+        },
+        SwarmBoardMessage {
+            seq: 9,
+            author: "queen-1".into(),
+            profile: "default".into(),
+            channel: "main".into(),
+            text: "Hive synchronized — ready for live multi-account tasks!".into(),
+            mentions: vec!["coder-3".into(), "qa-4".into()],
+            ..Default::default()
+        },
+    ];
+
+    let mut tasks = BTreeMap::new();
+    tasks.insert("queen-1".into(), "Coordinate 4-account swarm".into());
+    tasks.insert("coder-3".into(), "Render Rust Hive & Bees".into());
+    tasks.insert("backend-3".into(), "Aggregate profile slots".into());
+    tasks.insert("qa-4".into(), "Verify clippy & tests".into());
+    tasks.insert("reviewer-2".into(), "Check idle CPU guard".into());
+
+    SwarmSnapshot {
+        swarm_id: "demo-hive-134".into(),
+        plan: SwarmPlan {
+            goal: Some(SwarmPlanGoal {
+                title: "Multi-Account Bee Hive Demo".into(),
+                line: "Live animated topology across profiles 1, 2, 3, 4".into(),
+            }),
+            tasks,
+            threads: vec![
+                SwarmPlanThread {
+                    id: "t1".into(),
+                    title: "Hive Canvas & Bees".into(),
+                    goal: "Vector honeycomb + flying bees".into(),
+                    now: "Bees delivering @mentions in real time".into(),
+                    state: "active".into(),
+                    tasks: vec![
+                        "Hexagon nodes per agent".into(),
+                        "Flapping wings & pollen trails".into(),
+                    ],
+                },
+                SwarmPlanThread {
+                    id: "t2".into(),
+                    title: "Activity Timeline".into(),
+                    goal: "Per-agent swimlanes & wakes".into(),
+                    now: "Tracking 9 board events".into(),
+                    state: "active".into(),
+                    tasks: vec!["Message markers".into(), "Wake diamonds".into()],
+                },
+            ],
+            stopped: false,
+            stop_reason: String::new(),
+            updated_at: 0,
+        },
+        head_seq: 9,
+        members,
+        messages,
+        screenshots: Vec::new(),
+        channels: vec!["main".into(), "ui".into(), "ipc".into(), "qa".into()],
+        profile_slots,
+        total_active: 6,
+        total_capacity: 60,
+    }
+}
+
+/// Interactive animated Bee Hive topology canvas (`iced::widget::Canvas`).
+pub struct SwarmHiveCanvas<'a> {
+    pub snap: Option<&'a SwarmSnapshot>,
+    pub phase: f32,
+    pub bg: Color,
+    pub bg_card: Color,
+    pub border: Color,
+    pub text_primary: Color,
+    pub text_muted: Color,
+    pub accent: Color,
+    pub success: Color,
+    pub danger: Color,
+    pub compact: bool,
+}
+
+impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let w = bounds.width.max(1.0);
+        let h = bounds.height.max(1.0);
+        let center = Point::new(w * 0.5, h * 0.5);
+
+        // 1. Subtle dark/light backdrop + golden honeycomb hex background grid
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), self.bg_card);
+        draw_honeycomb_grid(&mut frame, w, h, self.phase, self.border);
+
+        let honey_gold = Color::from_rgb8(0xF5, 0xB8, 0x2E);
+        let honey_glow = Color::from_rgba8(0xF5, 0xB8, 0x2E, 0.16);
+
+        // 2. Compute agent hexagon positions on an elliptical orbit around the central Hive Hub
+        let members: &[SwarmMember] = self.snap.map(|s| s.members.as_slice()).unwrap_or(&[]);
+        let n = members.len();
+        let hub_r = if self.compact { 20.0 } else { 26.0 };
+        let node_r = if self.compact { 16.0 } else { 21.0 };
+        let orbit_rx = (w * 0.34).max(hub_r + node_r + 18.0);
+        let orbit_ry = (h * 0.34).max(hub_r + node_r + 14.0);
+
+        let mut node_pts = Vec::with_capacity(n);
+        for i in 0..n {
+            let angle = -PI * 0.5 + TAU * (i as f32) / (n as f32);
+            let x = center.x + orbit_rx * angle.cos();
+            let y = center.y + orbit_ry * angle.sin();
+            node_pts.push(Point::new(x, y));
+        }
+
+        // Subtle orbital guide ring
+        if n > 0 {
+            let orbit_ring = ellipse_path(center.x, center.y, orbit_rx, orbit_ry);
+            frame.stroke(
+                &orbit_ring,
+                Stroke {
+                    style: canvas::Style::Solid(Color { a: 0.22, ..self.border }),
+                    width: 1.0,
+                    ..Stroke::default()
+                },
+            );
+        }
+
+        // 3. Directed Bezier communication arcs + carrier bees flying along them
+        let edges = self.snap.map(extract_edges).unwrap_or_default();
+        for (idx, edge) in edges.iter().enumerate() {
+            let p0 = edge.from_idx.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
+            let p2 = edge.to_idx.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
+            if (p0.x - p2.x).hypot(p0.y - p2.y) < 4.0 {
+                continue;
+            }
+            let ctrl = bezier_control_point(p0, p2, idx);
+            let edge_col = profile_color(&edge.profile);
+
+            // Glow arc
+            let arc = Path::new(|b| {
+                b.move_to(p0);
+                b.quadratic_curve_to(ctrl, p2);
+            });
+            frame.stroke(
+                &arc,
+                Stroke {
+                    style: canvas::Style::Solid(Color { a: 0.26, ..edge_col }),
+                    width: if self.compact { 1.4 } else { 1.9 },
+                    line_cap: LineCap::Round,
+                    ..Stroke::default()
+                },
+            );
+        }
+
+        // 4. Central Hive Hub hexagon with warm pulsing honey halo
+        let pulse = 0.5 + 0.5 * (self.phase * 2.4).sin();
+        let halo_hex = hex_path(center, hub_r + 5.0 + pulse * 4.5);
+        frame.fill(&halo_hex, Color { a: 0.10 + 0.10 * pulse, ..honey_gold });
+
+        let hub_hex = hex_path(center, hub_r);
+        frame.fill(&hub_hex, self.bg);
+        frame.fill(&hub_hex, honey_glow);
+        frame.stroke(
+            &hub_hex,
+            Stroke {
+                style: canvas::Style::Solid(honey_gold),
+                width: 2.0,
+                line_join: LineJoin::Round,
+                ..Stroke::default()
+            },
+        );
+
+        let hub_label = if let Some(s) = self.snap {
+            if s.plan.stopped { "STOP" } else { "HIVE" }
+        } else {
+            "HIVE"
+        };
+        frame.fill_text(canvas::Text {
+            content: hub_label.to_string(),
+            position: Point::new(center.x, center.y + if self.compact { 5.0 } else { 7.0 }),
+            color: honey_gold,
+            size: iced::Pixels(if self.compact { 8.5 } else { 9.5 }),
+            font: font_semibold(),
+            align_x: Horizontal::Center.into(),
+            align_y: Vertical::Center,
+            ..canvas::Text::default()
+        });
+
+        // 5. Agent Hexagon Nodes
+        for (i, m) in members.iter().enumerate() {
+            let pt = node_pts[i];
+            let pcol = profile_color(&m.profile);
+            let scol = state_color(&m.state, self.accent, self.success, self.danger, self.text_muted);
+            let is_working = m.state == "working";
+
+            if is_working {
+                let node_pulse = 0.5 + 0.5 * (self.phase * 3.6 + i as f32 * 1.1).sin();
+                let aura = hex_path(pt, node_r + 4.0 + node_pulse * 4.0);
+                frame.fill(&aura, Color { a: 0.14 + 0.12 * node_pulse, ..scol });
+            }
+
+            let hex = hex_path(pt, node_r);
+            frame.fill(&hex, self.bg);
+            frame.fill(&hex, Color { a: 0.12, ..pcol });
+            frame.stroke(
+                &hex,
+                Stroke {
+                    style: canvas::Style::Solid(pcol),
+                    width: if is_working { 2.1 } else { 1.4 },
+                    line_join: LineJoin::Round,
+                    ..Stroke::default()
+                },
+            );
+
+            // Status indicator dot on top-right vertex of hex
+            let dot_pt = Point::new(pt.x + node_r * 0.68, pt.y - node_r * 0.58);
+            frame.fill(&Path::circle(dot_pt, 3.8), scol);
+            frame.stroke(
+                &Path::circle(dot_pt, 3.8),
+                Stroke {
+                    style: canvas::Style::Solid(self.bg),
+                    width: 1.2,
+                    ..Stroke::default()
+                },
+            );
+
+            // Profile badge inside hex
+            let prof_short = if m.profile.is_empty() || m.profile == "default" {
+                "1".to_string()
+            } else {
+                m.profile.clone()
+            };
+            frame.fill_text(canvas::Text {
+                content: format!("#{prof_short}"),
+                position: pt,
+                color: pcol,
+                size: iced::Pixels(if self.compact { 9.5 } else { 11.0 }),
+                font: font_semibold(),
+                align_x: Horizontal::Center.into(),
+                align_y: Vertical::Center,
+                ..canvas::Text::default()
+            });
+
+            // Agent @name label below hex
+            let short_name = truncate_label(&m.name, if self.compact { 10 } else { 13 });
+            frame.fill_text(canvas::Text {
+                content: format!("@{short_name}"),
+                position: Point::new(pt.x, pt.y + node_r + 9.0),
+                color: self.text_primary,
+                size: iced::Pixels(if self.compact { 9.0 } else { 10.0 }),
+                font: font_medium(),
+                align_x: Horizontal::Center.into(),
+                align_y: Vertical::Center,
+                ..canvas::Text::default()
+            });
+        }
+
+        // 6. Animated Carrier Bees flying along message Bezier trails (with golden pollen trails!)
+        let max_carrier_bees = if self.compact { 5 } else { 9 };
+        for (idx, edge) in edges.iter().rev().take(max_carrier_bees).enumerate() {
+            let p0 = edge.from_idx.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
+            let p2 = edge.to_idx.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
+            if (p0.x - p2.x).hypot(p0.y - p2.y) < 4.0 {
+                continue;
+            }
+            let ctrl = bezier_control_point(p0, p2, idx);
+            let speed = 0.28 + (idx % 3) as f32 * 0.07;
+            let t = (self.phase * speed + idx as f32 * 0.37) % 1.0;
+
+            // Golden pollen trail behind bee
+            for step in 1..=3 {
+                let tb = (t - step as f32 * 0.045).clamp(0.0, 1.0);
+                let bp = quad_bezier(p0, ctrl, p2, tb);
+                let alpha = 0.45 - step as f32 * 0.12;
+                let r = (2.6 - step as f32 * 0.5).max(0.8);
+                frame.fill(&Path::circle(bp, r), Color { a: alpha, ..honey_gold });
+            }
+
+            let pos = quad_bezier(p0, ctrl, p2, t);
+            let dir = quad_bezier_tangent(p0, ctrl, p2, t);
+            let heading = dir.y.atan2(dir.x);
+            let scale = if self.compact { 0.82 } else { 1.0 };
+            draw_bee(&mut frame, pos, heading, self.phase + idx as f32 * 1.7, scale, false);
+        }
+
+        // 7. Worker Bees buzzing in lively figure-8 orbits around every "working" agent
+        for (i, m) in members.iter().enumerate() {
+            if m.state != "working" {
+                continue;
+            }
+            let pt = node_pts[i];
+            let a = self.phase * 1.85 + i as f32 * 2.1;
+            let bx = pt.x + (node_r + 10.0) * a.cos();
+            let by = pt.y + (node_r + 7.0) * (a * 2.0).sin() * 0.65;
+            let dx = -(node_r + 10.0) * a.sin();
+            let dy = (node_r + 7.0) * 2.0 * (a * 2.0).cos() * 0.65;
+            let heading = dy.atan2(dx);
+            let scale = if self.compact { 0.72 } else { 0.88 };
+            draw_bee(&mut frame, Point::new(bx, by), heading, self.phase * 1.2 + i as f32, scale, false);
+        }
+
+        // 8. Queen Bee hovering over the Central Hive Hub (with tiny golden crown!)
+        let qx = center.x + (self.phase * 1.1).cos() * 5.5;
+        let qy = center.y - hub_r * 0.42 + (self.phase * 2.2).sin() * 3.0;
+        let q_heading = (self.phase * 1.1).sin() * -0.25;
+        draw_bee(
+            &mut frame,
+            Point::new(qx, qy),
+            q_heading,
+            self.phase * 0.9,
+            if self.compact { 0.95 } else { 1.18 },
+            true,
+        );
+
+        // 9. Ambient scout bees when no active edges/working agents exist so the Hive still feels alive
+        if edges.is_empty() && !members.iter().any(|m| m.state == "working") {
+            for s in 0..3 {
+                let a = self.phase * (0.7 + s as f32 * 0.22) + s as f32 * TAU / 3.0;
+                let rx = (w * 0.26).min(95.0);
+                let ry = (h * 0.24).min(68.0);
+                let pos = Point::new(center.x + rx * a.cos(), center.y + ry * (a * 1.5).sin());
+                let dx = -rx * a.sin();
+                let dy = ry * 1.5 * (a * 1.5).cos();
+                draw_bee(&mut frame, pos, dy.atan2(dx), self.phase + s as f32 * 2.3, 0.85, false);
+            }
+        }
+
+        vec![frame.into_geometry()]
+    }
+}
+
+/// Draw a vector bee with golden-striped body, flapping translucent wings, antennae, and optional Queen crown.
+fn draw_bee(
+    frame: &mut canvas::Frame,
+    pos: Point,
+    heading: f32,
+    anim_t: f32,
+    scale: f32,
+    is_queen: bool,
+) {
+    frame.with_save(|frame| {
+        frame.translate(iced::Vector::new(pos.x, pos.y));
+        frame.rotate(heading);
+
+        let body_rx = 6.2 * scale;
+        let body_ry = 4.0 * scale;
+
+        // Flapping wings (upper + lower translucent white-cyan ovals)
+        let flap = (anim_t * 22.0).sin() * 0.45;
+        let wing_col = Color::from_rgba8(0xE8, 0xF7, 0xFF, 0.72);
+        let wing_stroke = Color::from_rgba8(0xB8, 0xDF, 0xFF, 0.55);
+
+        for sign in [-1.0_f32, 1.0_f32] {
+            frame.with_save(|wf| {
+                wf.translate(iced::Vector::new(-0.5 * scale, sign * 2.2 * scale));
+                wf.rotate(sign * (0.65 + flap));
+                let wing = ellipse_path(0.0, sign * 3.0 * scale, 2.4 * scale, 4.4 * scale);
+                wf.fill(&wing, wing_col);
+                wf.stroke(
+                    &wing,
+                    Stroke {
+                        style: canvas::Style::Solid(wing_stroke),
+                        width: 0.7 * scale,
+                        ..Stroke::default()
+                    },
+                );
+            });
+        }
+
+        // Tiny stinger at tail
+        let stinger = Path::new(|b| {
+            b.move_to(Point::new(-body_rx, 0.0));
+            b.line_to(Point::new(-body_rx - 2.6 * scale, 0.0));
+        });
+        frame.stroke(
+            &stinger,
+            Stroke {
+                style: canvas::Style::Solid(Color::from_rgb8(0x2B, 0x1D, 0x0E)),
+                width: 1.2 * scale,
+                line_cap: LineCap::Round,
+                ..Stroke::default()
+            },
+        );
+
+        // Golden-yellow oval body
+        let body = ellipse_path(0.0, 0.0, body_rx, body_ry);
+        frame.fill(&body, Color::from_rgb8(0xF8, 0xC4, 0x2F));
+
+        // 2 crisp dark brown-black bee stripes
+        let stripe_col = Color::from_rgb8(0x23, 0x18, 0x0C);
+        for sx in [-2.2 * scale, 1.2 * scale] {
+            let stripe = Path::new(|b| {
+                b.move_to(Point::new(sx, -body_ry * 0.92));
+                b.line_to(Point::new(sx, body_ry * 0.92));
+            });
+            frame.stroke(
+                &stripe,
+                Stroke {
+                    style: canvas::Style::Solid(stripe_col),
+                    width: 1.8 * scale,
+                    line_cap: LineCap::Butt,
+                    ..Stroke::default()
+                },
+            );
+        }
+
+        // Body outline
+        frame.stroke(
+            &body,
+            Stroke {
+                style: canvas::Style::Solid(stripe_col),
+                width: 0.9 * scale,
+                ..Stroke::default()
+            },
+        );
+
+        // Head
+        let head_pt = Point::new(body_rx * 0.92, 0.0);
+        frame.fill(&Path::circle(head_pt, 2.3 * scale), stripe_col);
+
+        // Antennae
+        let ant = Path::new(|b| {
+            b.move_to(Point::new(head_pt.x + scale, -scale));
+            b.line_to(Point::new(head_pt.x + 3.4 * scale, -2.8 * scale));
+            b.move_to(Point::new(head_pt.x + 1.0 * scale, 1.0 * scale));
+            b.line_to(Point::new(head_pt.x + 3.4 * scale, 2.8 * scale));
+        });
+        frame.stroke(
+            &ant,
+            Stroke {
+                style: canvas::Style::Solid(stripe_col),
+                width: 0.8 * scale,
+                line_cap: LineCap::Round,
+                ..Stroke::default()
+            },
+        );
+
+        // Optional golden Queen crown
+        if is_queen {
+            let crown = Path::new(|b| {
+                let cx = head_pt.x - 0.5 * scale;
+                let cy = -2.6 * scale;
+                b.move_to(Point::new(cx - 2.4 * scale, cy));
+                b.line_to(Point::new(cx - 2.0 * scale, cy - 3.0 * scale));
+                b.line_to(Point::new(cx, cy - 1.3 * scale));
+                b.line_to(Point::new(cx + 2.0 * scale, cy - 3.0 * scale));
+                b.line_to(Point::new(cx + 2.4 * scale, cy));
+                b.close();
+            });
+            frame.fill(&crown, Color::from_rgb8(0xFF, 0xDF, 0x5D));
+        }
+    });
+}
+
+fn draw_honeycomb_grid(frame: &mut canvas::Frame, w: f32, h: f32, phase: f32, border: Color) {
+    let r = 18.0_f32;
+    let dx = r * 1.5;
+    let dy = r * 3.0_f32.sqrt();
+    let cols = (w / dx) as i32 + 2;
+    let rows = (h / dy) as i32 + 2;
+    let shimmer = 0.06 + 0.03 * (phase * 1.1).sin();
+    let stroke_col = Color {
+        r: (border.r * 0.5 + 0.96 * 0.5),
+        g: (border.g * 0.5 + 0.72 * 0.5),
+        b: (border.b * 0.5 + 0.18 * 0.5),
+        a: shimmer,
+    };
+
+    for col in 0..cols {
+        for row in 0..rows {
+            let cx = col as f32 * dx;
+            let cy = row as f32 * dy + if col % 2 == 1 { dy * 0.5 } else { 0.0 };
+            let hex = hex_path(Point::new(cx, cy), r - 1.0);
+            frame.stroke(
+                &hex,
+                Stroke {
+                    style: canvas::Style::Solid(stroke_col),
+                    width: 0.8,
+                    ..Stroke::default()
+                },
+            );
+        }
+    }
+}
+
+/// Per-agent swimlane activity timeline (`iced::widget::Canvas`).
+pub struct SwarmTimelineCanvas<'a> {
+    pub snap: &'a SwarmSnapshot,
+    pub phase: f32,
+    pub bg_card: Color,
+    pub border: Color,
+    pub text_primary: Color,
+    pub text_muted: Color,
+    pub accent: Color,
+    pub success: Color,
+    pub danger: Color,
+}
+
+impl<Message> canvas::Program<Message> for SwarmTimelineCanvas<'_> {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let w = bounds.width.max(1.0);
+        let h = bounds.height.max(1.0);
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), self.bg_card);
+
+        let members = &self.snap.members;
+        if members.is_empty() {
+            frame.fill_text(canvas::Text {
+                content: "No agent activity yet".to_string(),
+                position: Point::new(w * 0.5, h * 0.5),
+                color: self.text_muted,
+                size: iced::Pixels(11.0),
+                align_x: Horizontal::Center.into(),
+                align_y: Vertical::Center,
+                ..canvas::Text::default()
+            });
+            return vec![frame.into_geometry()];
+        }
+
+        let label_w = 88.0_f32;
+        let pad_r = 16.0_f32;
+        let pad_t = 18.0_f32;
+        let track_w = (w - label_w - pad_r).max(40.0);
+        let row_h = ((h - pad_t - 8.0) / members.len() as f32).clamp(20.0, 30.0);
+
+        let max_seq = self
+            .snap
+            .head_seq
+            .max(self.snap.messages.last().map(|m| m.seq).unwrap_or(1))
+            .max(1) as f32;
+
+        // Vertical grid ticks (#1, mid, #head)
+        for (frac, label) in [
+            (0.0_f32, "#1".to_string()),
+            (0.5_f32, format!("#{}", ((max_seq * 0.5).round() as usize).max(1))),
+            (1.0_f32, format!("#{}", max_seq as usize)),
+        ] {
+            let x = label_w + frac * track_w;
+            let line = Path::line(Point::new(x, pad_t - 2.0), Point::new(x, h - 6.0));
+            frame.stroke(
+                &line,
+                Stroke {
+                    style: canvas::Style::Solid(Color { a: 0.25, ..self.border }),
+                    width: 1.0,
+                    ..Stroke::default()
+                },
+            );
+            frame.fill_text(canvas::Text {
+                content: label,
+                position: Point::new(x, 8.0),
+                color: self.text_muted,
+                size: iced::Pixels(9.0),
+                align_x: Horizontal::Center.into(),
+                align_y: Vertical::Center,
+                ..canvas::Text::default()
+            });
+        }
+
+        let honey_gold = Color::from_rgb8(0xF5, 0xB8, 0x2E);
+
+        for (i, m) in members.iter().enumerate() {
+            let cy = pad_t + i as f32 * row_h + row_h * 0.5;
+            let pcol = profile_color(&m.profile);
+            let scol = state_color(&m.state, self.accent, self.success, self.danger, self.text_muted);
+
+            // Profile color dot + @name
+            frame.fill(&Path::circle(Point::new(10.0, cy), 3.4), pcol);
+            frame.fill_text(canvas::Text {
+                content: format!("@{}", truncate_label(&m.name, 9)),
+                position: Point::new(18.0, cy),
+                color: self.text_primary,
+                size: iced::Pixels(10.0),
+                font: font_medium(),
+                align_x: Horizontal::Left.into(),
+                align_y: Vertical::Center,
+                ..canvas::Text::default()
+            });
+
+            // Swimlane baseline
+            let rail = Path::line(Point::new(label_w, cy), Point::new(label_w + track_w, cy));
+            frame.stroke(
+                &rail,
+                Stroke {
+                    style: canvas::Style::Solid(Color { a: 0.28, ..self.border }),
+                    width: 2.0,
+                    line_cap: LineCap::Round,
+                    ..Stroke::default()
+                },
+            );
+
+            // Active span bar from first message/mention to last activity
+            let mut min_seq: Option<usize> = None;
+            let mut max_agent_seq: Option<usize> = None;
+            let lname = m.name.to_lowercase();
+
+            for msg in &self.snap.messages {
+                let is_author = msg.author.to_lowercase() == lname;
+                let is_mentioned = msg.mentions.iter().any(|t| t.to_lowercase() == lname);
+                if is_author || is_mentioned {
+                    min_seq = Some(min_seq.map_or(msg.seq, |cur| cur.min(msg.seq)));
+                    max_agent_seq = Some(max_agent_seq.map_or(msg.seq, |cur| cur.max(msg.seq)));
+                }
+            }
+
+            if let (Some(s0), Some(s1)) = (min_seq, max_agent_seq) {
+                let x0 = label_w + ((s0.saturating_sub(1) as f32) / max_seq).clamp(0.0, 1.0) * track_w;
+                let x1 = if m.state == "working" {
+                    label_w + track_w
+                } else {
+                    label_w + ((s1 as f32) / max_seq).clamp(0.0, 1.0) * track_w
+                };
+                let bar_w = (x1 - x0).max(6.0);
+                frame.fill_rectangle(
+                    Point::new(x0, cy - 3.5),
+                    Size::new(bar_w, 7.0),
+                    Color { a: 0.35, ..pcol },
+                );
+            }
+
+            // Plot message circles and mention/wake diamonds
+            for msg in &self.snap.messages {
+                let x = label_w + ((msg.seq as f32) / max_seq).clamp(0.0, 1.0) * track_w;
+                if msg.author.to_lowercase() == lname {
+                    frame.fill(&Path::circle(Point::new(x, cy), 4.0), pcol);
+                } else if msg.mentions.iter().any(|t| t.to_lowercase() == lname) {
+                    let diamond = Path::new(|b| {
+                        let r = 3.8;
+                        b.move_to(Point::new(x, cy - r));
+                        b.line_to(Point::new(x + r, cy));
+                        b.line_to(Point::new(x, cy + r));
+                        b.line_to(Point::new(x - r, cy));
+                        b.close();
+                    });
+                    frame.fill(&diamond, honey_gold);
+                }
+            }
+
+            // Pulsing live tip if working
+            if m.state == "working" {
+                let pulse = 0.5 + 0.5 * (self.phase * 4.0 + i as f32).sin();
+                frame.fill(
+                    &Path::circle(Point::new(label_w + track_w, cy), 3.0 + pulse * 2.0),
+                    Color { a: 0.5 + 0.4 * pulse, ..scol },
+                );
+            }
+        }
+
+        // Right-edge NOW playhead
+        let now_x = label_w + track_w;
+        let playhead = Path::line(Point::new(now_x, pad_t - 2.0), Point::new(now_x, h - 6.0));
+        frame.stroke(
+            &playhead,
+            Stroke {
+                style: canvas::Style::Solid(Color { a: 0.55, ..honey_gold }),
+                width: 1.2,
+                ..Stroke::default()
+            },
+        );
+
+        vec![frame.into_geometry()]
+    }
+}
+
+fn hex_path(center: Point, r: f32) -> Path {
+    Path::new(|b| {
+        for i in 0..6 {
+            let angle = PI / 6.0 + (i as f32) * (PI / 3.0);
+            let pt = Point::new(center.x + r * angle.cos(), center.y + r * angle.sin());
+            if i == 0 {
+                b.move_to(pt);
+            } else {
+                b.line_to(pt);
+            }
+        }
+        b.close();
+    })
+}
+
+fn ellipse_path(cx: f32, cy: f32, rx: f32, ry: f32) -> Path {
+    const SEGMENTS: usize = 36;
+    Path::new(|b| {
+        for i in 0..=SEGMENTS {
+            let a = TAU * (i as f32) / (SEGMENTS as f32);
+            let p = Point::new(cx + rx * a.cos(), cy + ry * a.sin());
+            if i == 0 {
+                b.move_to(p);
+            } else {
+                b.line_to(p);
+            }
+        }
+        b.close();
+    })
+}
+
+fn bezier_control_point(p0: Point, p2: Point, seed: usize) -> Point {
+    let mid = Point::new((p0.x + p2.x) * 0.5, (p0.y + p2.y) * 0.5);
+    let dx = p2.x - p0.x;
+    let dy = p2.y - p0.y;
+    let len = dx.hypot(dy).max(1.0);
+    let sign = if seed.is_multiple_of(2) { 1.0 } else { -1.0 };
+    let bend = (len * 0.22).clamp(14.0, 42.0) * sign;
+    Point::new(mid.x - (dy / len) * bend, mid.y + (dx / len) * bend)
+}
+
+fn quad_bezier(p0: Point, p1: Point, p2: Point, t: f32) -> Point {
+    let u = 1.0 - t;
+    Point::new(
+        u * u * p0.x + 2.0 * u * t * p1.x + t * t * p2.x,
+        u * u * p0.y + 2.0 * u * t * p1.y + t * t * p2.y,
+    )
+}
+
+fn quad_bezier_tangent(p0: Point, p1: Point, p2: Point, t: f32) -> Point {
+    let u = 1.0 - t;
+    Point::new(
+        2.0 * u * (p1.x - p0.x) + 2.0 * t * (p2.x - p1.x),
+        2.0 * u * (p1.y - p0.y) + 2.0 * t * (p2.y - p1.y),
+    )
+}
+
+fn truncate_label(s: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i >= max_chars {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn demo_snapshot_has_multi_account_agents_and_edges() {
+        let snap = build_demo_snapshot(1.5);
+        assert_eq!(snap.swarm_id, "demo-hive-134");
+        assert_eq!(snap.members.len(), 5);
+        assert_eq!(snap.profile_slots.len(), 4);
+        let edges = extract_edges(&snap);
+        assert!(edges.len() >= 8);
+    }
+
+    #[test]
+    fn profile_colors_distinguish_primary_accounts() {
+        let c1 = profile_color("default");
+        let c2 = profile_color("2");
+        let c3 = profile_color("3");
+        let c4 = profile_color("4");
+        assert_eq!(c1, profile_color("1"));
+        assert_ne!(c1, c2);
+        assert_ne!(c2, c3);
+        assert_ne!(c3, c4);
+    }
+}

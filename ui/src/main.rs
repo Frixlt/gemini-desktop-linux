@@ -33,6 +33,7 @@ mod snapshots;
 #[cfg(test)]
 mod sprint_features_tests;
 mod swarm_panel;
+mod swarm_viz;
 mod theme;
 mod tool_inspector;
 mod tray;

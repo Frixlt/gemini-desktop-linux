@@ -58,6 +58,18 @@ impl App {
                 self.swarm.active_tab = tab;
                 Ok(Task::none())
             }
+            Message::ToggleSwarmDemo => {
+                self.swarm.demo_mode = !self.swarm.demo_mode;
+                if self.swarm.demo_mode {
+                    self.swarm.active_tab = crate::swarm_panel::SwarmTab::Hive;
+                    self.swarm.error = None;
+                }
+                Ok(Task::none())
+            }
+            Message::SwarmAnimTick => {
+                self.swarm.anim_phase = (self.swarm.anim_phase + 0.033) % 10000.0;
+                Ok(Task::none())
+            }
             Message::SetSwarmChannelFilter(ch) => {
                 self.swarm.channel_filter = ch;
                 Ok(Task::none())

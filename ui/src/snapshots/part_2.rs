@@ -239,3 +239,23 @@ $$EX = 20 \cdot \frac{1}{5} = 4, \qquad \text{Var}\,X = 20 \cdot \frac{1}{5} \cd
         "math-wrap-860",
     );
 }
+
+#[test]
+pub(super) fn swarm_hive_demo_snapshot() {
+    if out_dir().is_none() || !wanted("swarm-hive-demo") {
+        return;
+    }
+    let mut app = sample_app(ThemeMode::Dark);
+    app.swarm.open = true;
+    app.swarm.demo_mode = true;
+    app.swarm.active_tab = crate::swarm_panel::SwarmTab::Hive;
+    app.swarm.anim_phase = 1.85;
+    app.window_width = 1120.0;
+    app.window_height = 820.0;
+    shoot_sized(
+        app.view(window::Id::unique()),
+        (1120.0, 820.0),
+        &app.cached_iced_theme,
+        "swarm-hive-demo-dark",
+    );
+}
