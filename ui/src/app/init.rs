@@ -263,6 +263,7 @@ impl App {
             goals: goals_panel::GoalsPanelState::default(),
             inspector: inspector_panel::InspectorState::default(),
             swarm: crate::swarm_panel::SwarmPanelState::default(),
+            pending_open_conv: None,
             chat_notify: chat_notify::ChatNotifyState::load(),
             inspector_poll_tick: 0,
             last_turn_ids: HashMap::new(),

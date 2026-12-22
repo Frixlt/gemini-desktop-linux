@@ -252,6 +252,7 @@ pub(crate) struct App {
     pub(crate) goals: goals_panel::GoalsPanelState,
     pub(crate) inspector: inspector_panel::InspectorState,
     pub(crate) swarm: swarm_panel::SwarmPanelState,
+    pub(crate) pending_open_conv: Option<(String, String)>,
     pub(crate) chat_notify: chat_notify::ChatNotifyState,
     pub(crate) inspector_poll_tick: u64,
     pub(crate) last_turn_ids: HashMap<String, (String, String)>,

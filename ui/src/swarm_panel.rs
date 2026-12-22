@@ -1258,10 +1258,15 @@ impl App {
         let mut row_el = row![left, space::horizontal()].align_y(Alignment::Center);
         if !member.conversation_id.is_empty() {
             let cid = member.conversation_id.clone();
+            let prof = member.profile.clone();
             let title = format!("@{}", member.name);
             row_el = row_el.push(
                 button(text("Open").size(11.0).font(font_medium()).color(accent))
-                    .on_press(Message::SelectConversation(cid, title))
+                    .on_press(Message::OpenSwarmMemberConversation {
+                        profile: prof,
+                        conversation_id: cid,
+                        title,
+                    })
                     .padding([3, 8])
                     .style(move |_, status| ghost_btn_style(status, bg_hover, accent, 7.0)),
             );

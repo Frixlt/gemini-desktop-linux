@@ -65,7 +65,10 @@ func (d *Daemon) AnnotateToolActivities(convID string, acts []proto.RemoteToolAc
 		}
 	}
 	for i := range acts {
-		isMCP := acts[i].Name == "Running MCP tool" || isObservedMCPTool(acts[i].ToolName)
+		nameLower := strings.ToLower(strings.TrimSpace(acts[i].Name))
+		isMCP := acts[i].Name == "Running MCP tool" ||
+			strings.Contains(nameLower, "mcp") ||
+			isObservedMCPTool(acts[i].ToolName)
 		var rec *observedToolCall
 		if acts[i].ID != "" {
 			rec = obs.callDetails[acts[i].ID]

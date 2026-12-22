@@ -73,6 +73,7 @@ pub(crate) fn is_mcp_tool(act: &RemoteToolActivity) -> bool {
     let ns_l = act.namespace.trim().to_ascii_lowercase();
     tn == "execute_mcp"
         || tn.starts_with("gemini_remote_")
+        || tn.starts_with("swarm_")
         || tn.starts_with("git_")
         || tn.starts_with("obsidian_")
         || tn.contains("__")
@@ -138,6 +139,12 @@ pub(crate) fn parse_mcp_display(act: &RemoteToolActivity) -> Option<McpDisplayIn
             .unwrap_or(obj);
 
         for (key, label) in [
+            ("swarm_id", "Swarm"),
+            ("agent_name", "Agent"),
+            ("profile", "Profile"),
+            ("role", "Role"),
+            ("channel", "Channel"),
+            ("goal_title", "Goal"),
             ("job_id", "Job ID"),
             ("conversation_id", "Conversation"),
             ("model", "Model"),
@@ -148,6 +155,8 @@ pub(crate) fn parse_mcp_display(act: &RemoteToolActivity) -> Option<McpDisplayIn
             ("branch", "Branch"),
             ("note_path", "Note"),
             ("query", "Query"),
+            ("text", "Message"),
+            ("reason", "Reason"),
         ] {
             if let Some(v) = args_obj.get(key) {
                 let s = match v {
@@ -190,7 +199,7 @@ pub(crate) fn parse_mcp_display(act: &RemoteToolActivity) -> Option<McpDisplayIn
         } else if !tn.is_empty() && tn != "execute_mcp" {
             tool = tn.to_string();
             if server.is_empty() {
-                if tn.starts_with("gemini_remote_") {
+                if tn.starts_with("gemini_remote_") || tn.starts_with("swarm_") {
                     server = "local-subagent".to_string();
                 } else if tn.starts_with("git_") {
                     server = "git".to_string();
@@ -206,7 +215,13 @@ pub(crate) fn parse_mcp_display(act: &RemoteToolActivity) -> Option<McpDisplayIn
     } else if !tool.is_empty() {
         tool.clone()
     } else if !act.detail.trim().is_empty() {
-        truncate_single_line(act.detail.trim(), 48)
+        truncate_single_line(act.detail.trim(), 56)
+    } else if !act.explanation.trim().is_empty() {
+        truncate_single_line(act.explanation.trim(), 56)
+    } else if !act.summary.trim().is_empty() {
+        truncate_single_line(act.summary.trim(), 56)
+    } else if !act.action.trim().is_empty() {
+        truncate_single_line(act.action.trim(), 56)
     } else {
         String::new()
     };

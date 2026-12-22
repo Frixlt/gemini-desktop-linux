@@ -119,7 +119,7 @@ impl App {
                 self.schedules.clear();
                 self.library_items.clear();
                 self.show_toast(format!("{}: {profile}", t(self.locale, "Switch account")));
-                Task::batch([
+                let mut tasks = vec![
                     Task::perform(ipc::health(), Message::HealthLoaded),
                     Task::perform(ipc::get_profile(), Message::ProfileLoaded),
                     Task::perform(ipc::get_avatar_bytes(), Message::AvatarLoaded),
@@ -134,10 +134,15 @@ impl App {
                     Task::perform(ipc::list_conversations(60), Message::ConversationsLoaded),
                     Task::perform(ipc::list_notebooks(), Message::NotebooksLoaded),
                     Task::perform(ipc::list_schedules(), Message::SchedulesLoaded),
-                ])
+                ];
+                if let Some((cid, title)) = self.pending_open_conv.take() {
+                    tasks.push(self.update_inner(Message::SelectConversation(cid, title)));
+                }
+                Task::batch(tasks)
             }
             Message::AccountEnsuredForSwitch(_profile, Err(e)) => {
                 self.account_action_busy = false;
+                self.pending_open_conv = None;
                 self.error_banner = Some(e);
                 Task::none()
             }

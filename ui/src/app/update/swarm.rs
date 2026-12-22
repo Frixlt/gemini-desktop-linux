@@ -54,6 +54,27 @@ impl App {
                     |r| Message::SwarmSnapshotLoaded(r.map(Box::new)),
                 ))
             }
+            Message::OpenSwarmMemberConversation {
+                profile,
+                conversation_id,
+                title,
+            } => {
+                let raw = profile.trim();
+                let target_norm = if raw.is_empty() || raw.eq_ignore_ascii_case("default") || raw == "1" {
+                    None
+                } else {
+                    crate::ipc::normalize_profile(raw).unwrap_or(None)
+                };
+                if target_norm == self.active_profile {
+                    return Ok(self.update_inner(Message::SelectConversation(
+                        conversation_id,
+                        title,
+                    )));
+                }
+                let switch_name = target_norm.unwrap_or_else(|| "default".to_string());
+                self.pending_open_conv = Some((conversation_id, title));
+                Ok(self.update_inner(Message::SwitchAccount(switch_name)))
+            }
             Message::SetSwarmTab(tab) => {
                 self.swarm.active_tab = tab;
                 Ok(Task::none())

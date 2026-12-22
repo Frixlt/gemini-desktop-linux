@@ -269,6 +269,7 @@ func isObservedMCPTool(toolName string) bool {
 	}
 	if t == "execute_mcp" ||
 		strings.HasPrefix(t, "gemini_remote_") ||
+		strings.HasPrefix(t, "swarm_") ||
 		strings.HasPrefix(t, "git_") ||
 		strings.HasPrefix(t, "obsidian_") {
 		return true

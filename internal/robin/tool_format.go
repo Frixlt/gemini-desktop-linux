@@ -22,6 +22,7 @@ func isMCPToolName(toolShort string) bool {
 	}
 	if t == "execute_mcp" ||
 		strings.HasPrefix(t, "gemini_remote_") ||
+		strings.HasPrefix(t, "swarm_") ||
 		strings.HasPrefix(t, "git_") ||
 		strings.HasPrefix(t, "obsidian_") {
 		return true
@@ -41,7 +42,7 @@ func inferMCPServerAndTool(toolShort string, args map[string]any) (server, tool 
 		tn := stringArg(args, "ToolName", "tool_name", "tool")
 		return srv, tn
 	}
-	if strings.HasPrefix(t, "gemini_remote_") {
+	if strings.HasPrefix(t, "gemini_remote_") || strings.HasPrefix(t, "swarm_") {
 		return "local-subagent", t
 	}
 	if strings.HasPrefix(t, "git_") {
@@ -102,12 +103,12 @@ func formatMCPToolDetail(toolShort string, args map[string]any) string {
 	}
 	sub := extractMCPSubArgs(toolShort, args)
 	var parts []string
-	for _, key := range []string{"job_id", "conversation_id", "model", "thinking_level", "working_directory"} {
+	for _, key := range []string{"swarm_id", "agent_name", "profile", "role", "channel", "job_id", "conversation_id", "model", "thinking_level", "working_directory", "repo_path", "branch", "note_path"} {
 		if v := stringArg(sub, key); v != "" {
 			parts = append(parts, fmt.Sprintf("%s=%s", key, truncateRunes(strings.ReplaceAll(v, "\n", " "), 80)))
 		}
 	}
-	promptBrief := stringArg(sub, "prompt", "query", "command", "message", "note_path", "repo_path", "path", "url", "branch", "commit", "target")
+	promptBrief := stringArg(sub, "goal_title", "prompt", "text", "query", "command", "message", "reason", "path", "url", "commit", "target")
 	expl := stringArg(args, "explanation", "intent")
 	if promptBrief != "" {
 		parts = append(parts, truncateRunes(strings.ReplaceAll(promptBrief, "\n", " "), 120))

@@ -433,6 +433,11 @@ pub(crate) enum Message {
     CloseSwarmPanel,
     RefreshSwarm,
     SelectSwarm(String),
+    OpenSwarmMemberConversation {
+        profile: String,
+        conversation_id: String,
+        title: String,
+    },
     SetSwarmTab(crate::swarm_panel::SwarmTab),
     ToggleSwarmDemo,
     SwarmAnimTick,
