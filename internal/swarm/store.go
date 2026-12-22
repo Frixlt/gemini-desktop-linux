@@ -20,10 +20,10 @@ const (
 	// (including the primary/coordinator session when running on the same profile).
 	MaxParallelPerProfile = 15
 
-	DefaultMaxMessages      = 200
+	DefaultMaxMessages      = 2000
 	DefaultMaxWakesPerAgent = 8
-	DefaultReadLimit        = 200
-	MaxReadLimit            = 500
+	DefaultReadLimit        = 2000
+	MaxReadLimit            = 5000
 	staleWorkingTTL         = 30 * time.Minute
 )
 

@@ -63,7 +63,7 @@ pub fn extract_edges(snap: &SwarmSnapshot) -> Vec<SwarmEdge> {
     }
 
     let mut edges = Vec::new();
-    for msg in snap.messages.iter().rev().take(36).rev() {
+    for msg in &snap.messages {
         let from_idx = name_to_idx.get(&msg.author.to_lowercase()).copied();
         if msg.mentions.is_empty() {
             edges.push(SwarmEdge {
@@ -351,16 +351,34 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
         // 2. Compute agent hexagon positions on an elliptical orbit around the central Hive Hub
         let members: &[SwarmMember] = self.snap.map(|s| s.members.as_slice()).unwrap_or(&[]);
         let n = members.len();
-        let hub_r = if self.compact { 20.0 } else { 26.0 };
-        let node_r = if self.compact { 16.0 } else { 21.0 };
-        let orbit_rx = (w * 0.34).max(hub_r + node_r + 18.0);
-        let orbit_ry = (h * 0.34).max(hub_r + node_r + 14.0);
+        let dense = n > 10;
+        let hub_r = if self.compact {
+            20.0
+        } else if dense {
+            22.0
+        } else {
+            26.0
+        };
+        let node_r = if self.compact {
+            16.0
+        } else if dense {
+            15.5
+        } else {
+            21.0
+        };
+        let orbit_rx = (w * if dense { 0.37 } else { 0.34 }).max(hub_r + node_r + 18.0);
+        let orbit_ry = (h * if dense { 0.37 } else { 0.34 }).max(hub_r + node_r + 14.0);
 
         let mut node_pts = Vec::with_capacity(n);
         for i in 0..n {
             let angle = -PI * 0.5 + TAU * (i as f32) / (n as f32);
-            let x = center.x + orbit_rx * angle.cos();
-            let y = center.y + orbit_ry * angle.sin();
+            let stagger = if dense {
+                if i % 2 == 0 { 1.04 } else { 0.90 }
+            } else {
+                1.0
+            };
+            let x = center.x + orbit_rx * stagger * angle.cos();
+            let y = center.y + orbit_ry * stagger * angle.sin();
             node_pts.push(Point::new(x, y));
         }
 
@@ -377,11 +395,16 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
             );
         }
 
-        // 3. Evaluate edges and determine one-shot flight progress (NO infinite loop!)
+        // 3. Evaluate edges, aggregate historical links (past connections stay visible!),
+        //    and determine one-shot flight progress (NO infinite loop!).
         let edges = self.snap.map(extract_edges).unwrap_or_default();
         let mut active_flights: Vec<(usize, &SwarmEdge, f32)> = Vec::new();
         let mut replay_awake = vec![false; n];
         let mut node_wake_progress = vec![0.0_f32; n];
+        // Map (from_idx, to_idx) -> (count, latest_seq, profile_color, curve_idx)
+        type EdgeKey = (Option<usize>, Option<usize>);
+        type EdgeStats = (usize, usize, Color, usize);
+        let mut past_edges: HashMap<EdgeKey, EdgeStats> = HashMap::new();
 
         for (idx, edge) in edges.iter().enumerate() {
             let p0 = edge.from_idx.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
@@ -418,7 +441,57 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
                 node_wake_progress[ti] = node_wake_progress[ti].max(wp);
             }
 
-            let ctrl = bezier_control_point(p0, p2, idx);
+            let edge_col = profile_color(&edge.profile);
+            let entry = past_edges
+                .entry((edge.from_idx, edge.to_idx))
+                .or_insert((0, edge.seq, edge_col, idx));
+            entry.0 += 1;
+            if edge.seq >= entry.1 {
+                entry.1 = edge.seq;
+                entry.2 = edge_col;
+            }
+
+            if is_flying && let Some(t) = flight_t {
+                active_flights.push((idx, edge, t));
+            }
+        }
+
+        // Draw aggregated past connections so history stays clearly legible in both Live and Replay
+        let ref_seq = self
+            .replay_cursor
+            .map(|c| c.ceil() as usize)
+            .unwrap_or_else(|| self.snap.map(|s| s.head_seq).unwrap_or(1))
+            .max(1);
+        for ((from_idx, to_idx), (count, last_seq, edge_col, curve_idx)) in &past_edges {
+            let p0 = from_idx.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
+            let p2 = to_idx.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
+            let ctrl = bezier_control_point(p0, p2, *curve_idx);
+            let arc = Path::new(|b| {
+                b.move_to(p0);
+                b.quadratic_curve_to(ctrl, p2);
+            });
+            let age = ref_seq.saturating_sub(*last_seq) as f32;
+            let recency = (1.0 - (age / 40.0).min(0.65)).clamp(0.35, 1.0);
+            let freq_boost = ((*count as f32).ln_1p() * 0.14).min(0.28);
+            let alpha = (0.24 * recency + freq_boost).clamp(0.20, 0.58);
+            let width = ((if self.compact { 1.1 } else { 1.3 }) + (*count as f32).ln_1p() * 0.45)
+                .min(if self.compact { 2.2 } else { 3.0 });
+            frame.stroke(
+                &arc,
+                Stroke {
+                    style: canvas::Style::Solid(Color { a: alpha, ..*edge_col }),
+                    width,
+                    line_cap: LineCap::Round,
+                    ..Stroke::default()
+                },
+            );
+        }
+
+        // Highlight currently in-flight arcs on top of historical links
+        for (idx, edge, _t) in &active_flights {
+            let p0 = edge.from_idx.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
+            let p2 = edge.to_idx.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
+            let ctrl = bezier_control_point(p0, p2, *idx);
             let edge_col = profile_color(&edge.profile);
             let arc = Path::new(|b| {
                 b.move_to(p0);
@@ -427,25 +500,12 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
             frame.stroke(
                 &arc,
                 Stroke {
-                    style: canvas::Style::Solid(Color {
-                        a: if is_flying { 0.48 } else { 0.16 },
-                        ..edge_col
-                    }),
-                    width: if is_flying {
-                        if self.compact { 1.8 } else { 2.3 }
-                    } else if self.compact {
-                        1.1
-                    } else {
-                        1.4
-                    },
+                    style: canvas::Style::Solid(Color { a: 0.78, ..edge_col }),
+                    width: if self.compact { 2.0 } else { 2.6 },
                     line_cap: LineCap::Round,
                     ..Stroke::default()
                 },
             );
-
-            if is_flying && let Some(t) = flight_t {
-                active_flights.push((idx, edge, t));
-            }
         }
 
         // Also incorporate explicit live wake_bursts (e.g. state transition waiting -> working)
@@ -573,13 +633,37 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
                 ..canvas::Text::default()
             });
 
-            // Agent @name label below hex
-            let short_name = truncate_label(&m.name, if self.compact { 10 } else { 13 });
+            // Agent @name label: push radially outward for dense rings to prevent overlap
+            let short_name = truncate_label(
+                &m.name,
+                if self.compact {
+                    9
+                } else if dense {
+                    10
+                } else {
+                    13
+                },
+            );
+            let label_pos = if dense {
+                let vx = pt.x - center.x;
+                let vy = pt.y - center.y;
+                let dist = vx.hypot(vy).max(1.0);
+                let out = node_r + 11.0;
+                Point::new(pt.x + (vx / dist) * out, pt.y + (vy / dist) * out)
+            } else {
+                Point::new(pt.x, pt.y + node_r + 9.0)
+            };
             frame.fill_text(canvas::Text {
                 content: format!("@{short_name}"),
-                position: Point::new(pt.x, pt.y + node_r + 9.0),
+                position: label_pos,
                 color: self.text_primary,
-                size: iced::Pixels(if self.compact { 9.0 } else { 10.0 }),
+                size: iced::Pixels(if self.compact {
+                    8.5
+                } else if dense {
+                    8.8
+                } else {
+                    10.0
+                }),
                 font: font_medium(),
                 align_x: Horizontal::Center.into(),
                 align_y: Vertical::Center,

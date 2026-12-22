@@ -310,6 +310,10 @@ fn render_replay_frame(cv: &mut Canvas2D, snap: &SwarmSnapshot, replay_cursor: f
     let mut awake = vec![false; n];
     let mut wake_pulse = vec![0.0_f32; n];
 
+    type ExportEdgeKey = (Option<usize>, Option<usize>);
+    type ExportEdgeStats = (usize, [u8; 3], usize, f32);
+    let mut past_edges: std::collections::HashMap<ExportEdgeKey, ExportEdgeStats> =
+        std::collections::HashMap::new();
     for (idx, edge) in edges.iter().enumerate() {
         let p0 = edge.from_idx.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
         let p2 = edge.to_idx.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
@@ -320,16 +324,14 @@ fn render_replay_frame(cv: &mut Canvas2D, snap: &SwarmSnapshot, replay_cursor: f
         if t < 0.0 {
             continue;
         }
-        let ctrl = bezier_ctrl(p0, p2, idx);
         let ecol = color_to_rgb(profile_color(&edge.profile));
-        // Trail
-        let steps = 28;
-        let alpha = if t <= 1.2 { 0.45 } else { 0.16 };
-        let mut prev = p0;
-        for s in 1..=steps {
-            let cur = quad_pt(p0, ctrl, p2, s as f32 / steps as f32);
-            cv.draw_line(prev.0, prev.1, cur.0, cur.1, 2.0, ecol, alpha);
-            prev = cur;
+        let entry = past_edges
+            .entry((edge.from_idx, edge.to_idx))
+            .or_insert((0, ecol, idx, t));
+        entry.0 += 1;
+        if t < entry.3 {
+            entry.3 = t;
+            entry.1 = ecol;
         }
         if let Some(fi) = edge.from_idx && t <= 1.4 {
             awake[fi] = true;
@@ -339,6 +341,24 @@ fn render_replay_frame(cv: &mut Canvas2D, snap: &SwarmSnapshot, replay_cursor: f
             if t <= 1.5 {
                 wake_pulse[ti] = ((t - 0.85) / 0.65).clamp(0.0, 1.0);
             }
+        }
+    }
+    for ((from_idx, to_idx), (count, ecol, idx, min_t)) in past_edges {
+        let p0 = from_idx.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
+        let p2 = to_idx.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
+        let ctrl = bezier_ctrl(p0, p2, idx);
+        let steps = 28;
+        let alpha = if min_t <= 1.2 {
+            0.72
+        } else {
+            (0.24 + (count as f32).ln_1p() * 0.14).min(0.55)
+        };
+        let width = (1.6 + (count as f32).ln_1p() * 0.45).min(3.2);
+        let mut prev = p0;
+        for s in 1..=steps {
+            let cur = quad_pt(p0, ctrl, p2, s as f32 / steps as f32);
+            cv.draw_line(prev.0, prev.1, cur.0, cur.1, width, ecol, alpha);
+            prev = cur;
         }
     }
 
