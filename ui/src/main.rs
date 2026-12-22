@@ -32,6 +32,7 @@ mod sidebar;
 mod snapshots;
 #[cfg(test)]
 mod sprint_features_tests;
+mod swarm_export;
 mod swarm_panel;
 mod swarm_viz;
 mod theme;

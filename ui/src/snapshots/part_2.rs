@@ -248,6 +248,8 @@ pub(super) fn swarm_hive_demo_snapshot() {
     let mut app = sample_app(ThemeMode::Dark);
     app.swarm.open = true;
     app.swarm.demo_mode = true;
+    app.swarm.replay_active = true;
+    app.swarm.replay_cursor = 3.45;
     app.swarm.active_tab = crate::swarm_panel::SwarmTab::Hive;
     app.swarm.anim_phase = 1.85;
     app.window_width = 1120.0;

@@ -47,6 +47,9 @@ impl App {
             Message::SelectSwarm(sid) => {
                 self.swarm.selected_swarm_id = Some(sid.clone());
                 self.swarm.channel_filter = None;
+                self.swarm.replay_active = false;
+                self.swarm.replay_playing = false;
+                self.swarm.replay_cursor = 0.0;
                 self.swarm.loading = true;
                 self.swarm.error = None;
                 Ok(Task::perform(
@@ -60,11 +63,12 @@ impl App {
                 title,
             } => {
                 let raw = profile.trim();
-                let target_norm = if raw.is_empty() || raw.eq_ignore_ascii_case("default") || raw == "1" {
-                    None
-                } else {
-                    crate::ipc::normalize_profile(raw).unwrap_or(None)
-                };
+                let target_norm =
+                    if raw.is_empty() || raw.eq_ignore_ascii_case("default") || raw == "1" {
+                        None
+                    } else {
+                        crate::ipc::normalize_profile(raw).unwrap_or(None)
+                    };
                 if target_norm == self.active_profile {
                     return Ok(self.update_inner(Message::SelectConversation(
                         conversation_id,
@@ -84,11 +88,92 @@ impl App {
                 if self.swarm.demo_mode {
                     self.swarm.active_tab = crate::swarm_panel::SwarmTab::Hive;
                     self.swarm.error = None;
+                    self.swarm.replay_active = true;
+                    self.swarm.replay_playing = true;
+                    self.swarm.replay_cursor = 0.0;
+                } else {
+                    self.swarm.replay_active = false;
+                    self.swarm.replay_playing = false;
+                    self.swarm.replay_cursor = 0.0;
+                }
+                Ok(Task::none())
+            }
+            Message::ToggleSwarmReplay => {
+                let max_seq = self.swarm.active_max_seq();
+                if !self.swarm.replay_active {
+                    self.swarm.replay_active = true;
+                    self.swarm.replay_playing = true;
+                    self.swarm.replay_cursor = 0.0;
+                } else if self.swarm.replay_playing {
+                    self.swarm.replay_playing = false;
+                } else {
+                    if self.swarm.replay_cursor >= max_seq + 0.6 {
+                        self.swarm.replay_cursor = 0.0;
+                    }
+                    self.swarm.replay_playing = true;
+                }
+                Ok(Task::none())
+            }
+            Message::ExitSwarmReplay => {
+                self.swarm.replay_active = false;
+                self.swarm.replay_playing = false;
+                self.swarm.replay_cursor = 0.0;
+                Ok(Task::none())
+            }
+            Message::SeekSwarmReplay(pos) => {
+                self.swarm.replay_active = true;
+                self.swarm.replay_playing = false;
+                self.swarm.replay_cursor = pos.max(0.0);
+                Ok(Task::none())
+            }
+            Message::ExportSwarmVideo => {
+                if self.swarm.exporting_video {
+                    return Ok(Task::none());
+                }
+                let snap = if self.swarm.demo_mode {
+                    Some(crate::swarm_viz::build_demo_snapshot(self.swarm.anim_phase))
+                } else {
+                    self.swarm.snapshot.clone()
+                };
+                let Some(snap) = snap else {
+                    self.show_toast("No active swarm to export");
+                    return Ok(Task::none());
+                };
+                self.swarm.exporting_video = true;
+                self.swarm.error = None;
+                self.show_toast("Exporting Swarm MP4...");
+                Ok(Task::perform(
+                    crate::swarm_export::export_swarm_replay_mp4(snap),
+                    Message::SwarmVideoExported,
+                ))
+            }
+            Message::SwarmVideoExported(res) => {
+                self.swarm.exporting_video = false;
+                match res {
+                    Ok(path) => {
+                        let name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| path.display().to_string());
+                        self.swarm.last_export_path = Some(path);
+                        self.show_toast(format!("Exported: {name}"));
+                    }
+                    Err(e) => {
+                        self.swarm.error = Some(e);
+                    }
                 }
                 Ok(Task::none())
             }
             Message::SwarmAnimTick => {
                 self.swarm.anim_phase = (self.swarm.anim_phase + 0.033) % 10000.0;
+                if self.swarm.replay_active && self.swarm.replay_playing {
+                    let max_seq = self.swarm.active_max_seq();
+                    self.swarm.replay_cursor += 0.033 / 1.15;
+                    if self.swarm.replay_cursor >= max_seq + 0.8 {
+                        self.swarm.replay_cursor = max_seq + 0.8;
+                        self.swarm.replay_playing = false;
+                    }
+                }
                 Ok(Task::none())
             }
             Message::SetSwarmChannelFilter(ch) => {
@@ -162,6 +247,7 @@ impl App {
                 match res {
                     Ok(snap) => {
                         self.swarm.error = None;
+                        self.swarm.ingest_snapshot_events(&snap);
                         self.swarm.snapshot = Some(*snap);
                     }
                     Err(e) => {

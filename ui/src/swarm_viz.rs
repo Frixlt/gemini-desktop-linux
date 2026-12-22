@@ -12,6 +12,8 @@ use crate::ipc_swarm::{
 };
 use crate::theme::{font_medium, font_semibold};
 
+pub const FLIGHT_DURATION_SECS: f32 = 1.65;
+
 /// Deterministic accent color per account profile so cross-account bees & nodes are easy to tell apart.
 pub fn profile_color(profile: &str) -> Color {
     match profile.trim() {
@@ -21,7 +23,9 @@ pub fn profile_color(profile: &str) -> Color {
         "4" => Color::from_rgb8(0xA7, 0x8B, 0xFA),                  // Violet (acc 4)
         "5" => Color::from_rgb8(0xFB, 0x71, 0x85),                  // Rose (acc 5)
         other => {
-            let hash = other.bytes().fold(0u32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u32));
+            let hash = other
+                .bytes()
+                .fold(0u32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u32));
             let palette = [
                 Color::from_rgb8(0xF5, 0xB8, 0x2E),
                 Color::from_rgb8(0x38, 0xBD, 0xF8),
@@ -47,12 +51,11 @@ pub fn state_color(state: &str, accent: Color, success: Color, danger: Color, mu
 pub struct SwarmEdge {
     pub from_idx: Option<usize>, // None => Central Hive Hub
     pub to_idx: Option<usize>,   // None => Central Hive Hub
-    #[allow(dead_code)]
     pub seq: usize,
     pub profile: String,
 }
 
-/// Extract directed communication arcs from recent board messages.
+/// Extract directed communication arcs from board messages.
 pub fn extract_edges(snap: &SwarmSnapshot) -> Vec<SwarmEdge> {
     let mut name_to_idx: HashMap<String, usize> = HashMap::new();
     for (i, m) in snap.members.iter().enumerate() {
@@ -60,7 +63,7 @@ pub fn extract_edges(snap: &SwarmSnapshot) -> Vec<SwarmEdge> {
     }
 
     let mut edges = Vec::new();
-    for msg in snap.messages.iter().rev().take(18).rev() {
+    for msg in snap.messages.iter().rev().take(36).rev() {
         let from_idx = name_to_idx.get(&msg.author.to_lowercase()).copied();
         if msg.mentions.is_empty() {
             edges.push(SwarmEdge {
@@ -86,7 +89,7 @@ pub fn extract_edges(snap: &SwarmSnapshot) -> Vec<SwarmEdge> {
     edges
 }
 
-/// Build a rich multi-account demo snapshot so users can preview the animated Bee Hive & Timeline anytime.
+/// Build a rich multi-account demo snapshot so users can preview the animated Bee Hive & Replay anytime.
 pub fn build_demo_snapshot(phase: f32) -> SwarmSnapshot {
     let tick = (phase * 0.45) as usize;
     let working_cycle = tick % 5;
@@ -105,7 +108,7 @@ pub fn build_demo_snapshot(phase: f32) -> SwarmSnapshot {
     }
 
     let state_for = |idx: usize| -> String {
-        if idx == 0 || idx == working_cycle || idx == (working_cycle + 2) % 5 {
+        if idx == 0 || idx == working_cycle {
             "working".to_string()
         } else {
             "waiting".to_string()
@@ -189,7 +192,7 @@ pub fn build_demo_snapshot(phase: f32) -> SwarmSnapshot {
             author: "coder-3".into(),
             profile: "3".into(),
             channel: "ui".into(),
-            text: "Honeycomb grid + flapping vector bees flying along Bezier trails ready.".into(),
+            text: "Event-driven one-shot bees + sleep Zzz & wake bursts ready.".into(),
             mentions: vec!["qa-4".into()],
             ..Default::default()
         },
@@ -198,7 +201,7 @@ pub fn build_demo_snapshot(phase: f32) -> SwarmSnapshot {
             author: "qa-4".into(),
             profile: "4".into(),
             channel: "qa".into(),
-            text: "Running 181 Rust tests + clippy -D warnings on swarm_viz.".into(),
+            text: "Running Rust tests + clippy -D warnings on swarm_viz & swarm_export.".into(),
             mentions: vec!["reviewer-2".into()],
             ..Default::default()
         },
@@ -207,7 +210,7 @@ pub fn build_demo_snapshot(phase: f32) -> SwarmSnapshot {
             author: "reviewer-2".into(),
             profile: "2".into(),
             channel: "qa".into(),
-            text: "Zero idle redraws verified when Swarm panel is closed.".into(),
+            text: "Replay scrubber and MP4 video exporter verified.".into(),
             mentions: vec!["queen-1".into()],
             ..Default::default()
         },
@@ -234,7 +237,7 @@ pub fn build_demo_snapshot(phase: f32) -> SwarmSnapshot {
             author: "coder-3".into(),
             profile: "3".into(),
             channel: "ui".into(),
-            text: "Pollen trails & Queen Bee crown animation tuned at 30 FPS.".into(),
+            text: "One-shot message flights & Queen Bee crown animation tuned at 30 FPS.".into(),
             mentions: vec!["queen-1".into()],
             ..Default::default()
         },
@@ -261,28 +264,28 @@ pub fn build_demo_snapshot(phase: f32) -> SwarmSnapshot {
         plan: SwarmPlan {
             goal: Some(SwarmPlanGoal {
                 title: "Multi-Account Bee Hive Demo".into(),
-                line: "Live animated topology across profiles 1, 2, 3, 4".into(),
+                line: "Event-driven bees, sleep/wake & replay across profiles 1, 2, 3, 4".into(),
             }),
             tasks,
             threads: vec![
                 SwarmPlanThread {
                     id: "t1".into(),
                     title: "Hive Canvas & Bees".into(),
-                    goal: "Vector honeycomb + flying bees".into(),
-                    now: "Bees delivering @mentions in real time".into(),
+                    goal: "One-shot flights + sleeping Zzz + wake bursts".into(),
+                    now: "Bees fly once per message & wake target nodes".into(),
                     state: "active".into(),
                     tasks: vec![
-                        "Hexagon nodes per agent".into(),
-                        "Flapping wings & pollen trails".into(),
+                        "Event-driven carrier flights".into(),
+                        "Sleep Zzz & wake ripple".into(),
                     ],
                 },
                 SwarmPlanThread {
                     id: "t2".into(),
-                    title: "Activity Timeline".into(),
-                    goal: "Per-agent swimlanes & wakes".into(),
-                    now: "Tracking 9 board events".into(),
+                    title: "Replay & MP4 Export".into(),
+                    goal: "Scrub message history & export H.264 video".into(),
+                    now: "Ready to replay or export MP4".into(),
                     state: "active".into(),
-                    tasks: vec!["Message markers".into(), "Wake diamonds".into()],
+                    tasks: vec!["Replay scrubber".into(), "ffmpeg MP4 export".into()],
                 },
             ],
             stopped: false,
@@ -301,9 +304,16 @@ pub fn build_demo_snapshot(phase: f32) -> SwarmSnapshot {
 }
 
 /// Interactive animated Bee Hive topology canvas (`iced::widget::Canvas`).
+///
+/// Carrier bees fly **once** per message (either when a new message arrives live or as
+/// `replay_cursor` passes `edge.seq` during Replay). Agent bees visibly sleep (`Zzz`) when
+/// waiting/idle, burst awake on arrival/mention, and forage while `working`.
 pub struct SwarmHiveCanvas<'a> {
     pub snap: Option<&'a SwarmSnapshot>,
     pub phase: f32,
+    pub flight_starts: Option<&'a HashMap<usize, f32>>,
+    pub wake_bursts: Option<&'a HashMap<String, f32>>,
+    pub replay_cursor: Option<f32>,
     pub bg: Color,
     pub bg_card: Color,
     pub border: Color,
@@ -367,18 +377,49 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
             );
         }
 
-        // 3. Directed Bezier communication arcs + carrier bees flying along them
+        // 3. Evaluate edges and determine one-shot flight progress (NO infinite loop!)
         let edges = self.snap.map(extract_edges).unwrap_or_default();
+        let mut active_flights: Vec<(usize, &SwarmEdge, f32)> = Vec::new();
+        let mut replay_awake = vec![false; n];
+        let mut node_wake_progress = vec![0.0_f32; n];
+
         for (idx, edge) in edges.iter().enumerate() {
             let p0 = edge.from_idx.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
             let p2 = edge.to_idx.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
             if (p0.x - p2.x).hypot(p0.y - p2.y) < 4.0 {
                 continue;
             }
+
+            let flight_t: Option<f32> = if let Some(rc) = self.replay_cursor {
+                let raw = rc - (edge.seq as f32 - 1.0);
+                if raw < 0.0 {
+                    continue; // Not yet happened in replay
+                }
+                if let Some(fi) = edge.from_idx && raw <= 1.35 {
+                    replay_awake[fi] = true;
+                }
+                if let Some(ti) = edge.to_idx && (0.85..=2.2).contains(&raw) {
+                    replay_awake[ti] = true;
+                    if raw <= 1.5 {
+                        node_wake_progress[ti] = ((raw - 0.85) / 0.65).clamp(0.0, 1.0);
+                    }
+                }
+                Some(raw)
+            } else {
+                self.flight_starts
+                    .and_then(|m| m.get(&edge.seq))
+                    .map(|start| (self.phase - *start) / FLIGHT_DURATION_SECS)
+            };
+
+            let is_flying = flight_t.is_some_and(|t| (0.0..=1.0).contains(&t));
+            let is_arriving = flight_t.is_some_and(|t| t > 1.0 && t <= 1.45);
+            if is_arriving && let Some(ti) = edge.to_idx {
+                let wp = ((flight_t.unwrap_or(1.0) - 1.0) / 0.45).clamp(0.0, 1.0);
+                node_wake_progress[ti] = node_wake_progress[ti].max(wp);
+            }
+
             let ctrl = bezier_control_point(p0, p2, idx);
             let edge_col = profile_color(&edge.profile);
-
-            // Glow arc
             let arc = Path::new(|b| {
                 b.move_to(p0);
                 b.quadratic_curve_to(ctrl, p2);
@@ -386,12 +427,39 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
             frame.stroke(
                 &arc,
                 Stroke {
-                    style: canvas::Style::Solid(Color { a: 0.26, ..edge_col }),
-                    width: if self.compact { 1.4 } else { 1.9 },
+                    style: canvas::Style::Solid(Color {
+                        a: if is_flying { 0.48 } else { 0.16 },
+                        ..edge_col
+                    }),
+                    width: if is_flying {
+                        if self.compact { 1.8 } else { 2.3 }
+                    } else if self.compact {
+                        1.1
+                    } else {
+                        1.4
+                    },
                     line_cap: LineCap::Round,
                     ..Stroke::default()
                 },
             );
+
+            if is_flying && let Some(t) = flight_t {
+                active_flights.push((idx, edge, t));
+            }
+        }
+
+        // Also incorporate explicit live wake_bursts (e.g. state transition waiting -> working)
+        if self.replay_cursor.is_none()
+            && let Some(bursts) = self.wake_bursts
+        {
+            for (i, m) in members.iter().enumerate() {
+                if let Some(start) = bursts.get(&m.name.to_lowercase()) {
+                    let dt = self.phase - *start;
+                    if (0.0..=1.2).contains(&dt) {
+                        node_wake_progress[i] = node_wake_progress[i].max(dt / 1.2);
+                    }
+                }
+            }
         }
 
         // 4. Central Hive Hub hexagon with warm pulsing honey halo
@@ -412,7 +480,9 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
             },
         );
 
-        let hub_label = if let Some(s) = self.snap {
+        let hub_label = if self.replay_cursor.is_some() {
+            "REPLAY"
+        } else if let Some(s) = self.snap {
             if s.plan.stopped { "STOP" } else { "HIVE" }
         } else {
             "HIVE"
@@ -421,34 +491,53 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
             content: hub_label.to_string(),
             position: Point::new(center.x, center.y + if self.compact { 5.0 } else { 7.0 }),
             color: honey_gold,
-            size: iced::Pixels(if self.compact { 8.5 } else { 9.5 }),
+            size: iced::Pixels(if self.compact { 8.0 } else { 9.0 }),
             font: font_semibold(),
             align_x: Horizontal::Center.into(),
             align_y: Vertical::Center,
             ..canvas::Text::default()
         });
 
-        // 5. Agent Hexagon Nodes
+        // 5. Agent Hexagon Nodes + Wake Ripples + Awake/Sleeping Bees
         for (i, m) in members.iter().enumerate() {
             let pt = node_pts[i];
             let pcol = profile_color(&m.profile);
             let scol = state_color(&m.state, self.accent, self.success, self.danger, self.text_muted);
-            let is_working = m.state == "working";
+            let is_awake = if self.replay_cursor.is_some() {
+                replay_awake[i]
+            } else {
+                m.state == "working"
+            };
+            let is_failed = m.state == "failed" || m.state == "error";
 
-            if is_working {
+            // Expanding golden wake ripple when bee wakes up or receives a message
+            let wp = node_wake_progress[i];
+            if wp > 0.01 {
+                let ring_r = node_r + 4.0 + wp * 18.0;
+                frame.stroke(
+                    &Path::circle(pt, ring_r),
+                    Stroke {
+                        style: canvas::Style::Solid(Color { a: (1.0 - wp) * 0.85, ..honey_gold }),
+                        width: 2.2 * (1.0 - wp * 0.5),
+                        ..Stroke::default()
+                    },
+                );
+            }
+
+            if is_awake {
                 let node_pulse = 0.5 + 0.5 * (self.phase * 3.6 + i as f32 * 1.1).sin();
                 let aura = hex_path(pt, node_r + 4.0 + node_pulse * 4.0);
-                frame.fill(&aura, Color { a: 0.14 + 0.12 * node_pulse, ..scol });
+                frame.fill(&aura, Color { a: 0.14 + 0.12 * node_pulse, ..self.success });
             }
 
             let hex = hex_path(pt, node_r);
             frame.fill(&hex, self.bg);
-            frame.fill(&hex, Color { a: 0.12, ..pcol });
+            frame.fill(&hex, Color { a: if is_awake { 0.16 } else { 0.07 }, ..pcol });
             frame.stroke(
                 &hex,
                 Stroke {
-                    style: canvas::Style::Solid(pcol),
-                    width: if is_working { 2.1 } else { 1.4 },
+                    style: canvas::Style::Solid(if is_failed { self.danger } else { pcol }),
+                    width: if is_awake { 2.1 } else { 1.3 },
                     line_join: LineJoin::Round,
                     ..Stroke::default()
                 },
@@ -456,7 +545,8 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
 
             // Status indicator dot on top-right vertex of hex
             let dot_pt = Point::new(pt.x + node_r * 0.68, pt.y - node_r * 0.58);
-            frame.fill(&Path::circle(dot_pt, 3.8), scol);
+            let dot_c = if is_awake { self.success } else { scol };
+            frame.fill(&Path::circle(dot_pt, 3.8), dot_c);
             frame.stroke(
                 &Path::circle(dot_pt, 3.8),
                 Stroke {
@@ -495,53 +585,78 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
                 align_y: Vertical::Center,
                 ..canvas::Text::default()
             });
+
+            // Agent's own bee: awake & foraging if working, perched sleeping with Zzz if waiting/idle!
+            let bee_scale = if self.compact { 0.72 } else { 0.88 };
+            if is_awake {
+                let a = self.phase * 1.9 + i as f32 * 2.1;
+                let bx = pt.x + (node_r + 10.0) * a.cos();
+                let by = pt.y + (node_r + 7.0) * (a * 2.0).sin() * 0.65;
+                let dx = -(node_r + 10.0) * a.sin();
+                let dy = (node_r + 7.0) * 2.0 * (a * 2.0).cos() * 0.65;
+                draw_bee(
+                    &mut frame,
+                    Point::new(bx, by),
+                    dy.atan2(dx),
+                    self.phase * 1.2 + i as f32,
+                    bee_scale,
+                    false,
+                    false,
+                );
+            } else {
+                // Perched sleeping bee on top-left edge of hexagon with floating Zzz
+                let sleep_pt = Point::new(pt.x - node_r * 0.72, pt.y - node_r * 0.68);
+                draw_bee(
+                    &mut frame,
+                    sleep_pt,
+                    -0.2,
+                    self.phase + i as f32 * 1.3,
+                    bee_scale * 0.92,
+                    false,
+                    true,
+                );
+                if !self.compact {
+                    let drift = (self.phase * 0.65 + i as f32 * 0.41) % 1.0;
+                    let z_col = Color {
+                        a: (1.0 - drift).clamp(0.15, 0.82),
+                        ..self.text_muted
+                    };
+                    frame.fill_text(canvas::Text {
+                        content: if drift < 0.5 { "z".into() } else { "Zzz".into() },
+                        position: Point::new(sleep_pt.x + 8.0 + drift * 5.0, sleep_pt.y - 7.0 - drift * 10.0),
+                        color: z_col,
+                        size: iced::Pixels(8.0 + drift * 2.0),
+                        font: font_medium(),
+                        align_x: Horizontal::Left.into(),
+                        align_y: Vertical::Center,
+                        ..canvas::Text::default()
+                    });
+                }
+            }
         }
 
-        // 6. Animated Carrier Bees flying along message Bezier trails (with golden pollen trails!)
-        let max_carrier_bees = if self.compact { 5 } else { 9 };
-        for (idx, edge) in edges.iter().rev().take(max_carrier_bees).enumerate() {
+        // 6. One-shot Carrier Bees ONLY for currently in-flight messages (0.0 <= t <= 1.0)
+        for (idx, edge, t) in active_flights {
             let p0 = edge.from_idx.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
             let p2 = edge.to_idx.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
-            if (p0.x - p2.x).hypot(p0.y - p2.y) < 4.0 {
-                continue;
-            }
             let ctrl = bezier_control_point(p0, p2, idx);
-            let speed = 0.28 + (idx % 3) as f32 * 0.07;
-            let t = (self.phase * speed + idx as f32 * 0.37) % 1.0;
 
-            // Golden pollen trail behind bee
             for step in 1..=3 {
                 let tb = (t - step as f32 * 0.045).clamp(0.0, 1.0);
                 let bp = quad_bezier(p0, ctrl, p2, tb);
-                let alpha = 0.45 - step as f32 * 0.12;
-                let r = (2.6 - step as f32 * 0.5).max(0.8);
+                let alpha = 0.52 - step as f32 * 0.13;
+                let r = (2.8 - step as f32 * 0.55).max(0.8);
                 frame.fill(&Path::circle(bp, r), Color { a: alpha, ..honey_gold });
             }
 
             let pos = quad_bezier(p0, ctrl, p2, t);
             let dir = quad_bezier_tangent(p0, ctrl, p2, t);
             let heading = dir.y.atan2(dir.x);
-            let scale = if self.compact { 0.82 } else { 1.0 };
-            draw_bee(&mut frame, pos, heading, self.phase + idx as f32 * 1.7, scale, false);
+            let scale = if self.compact { 0.85 } else { 1.08 };
+            draw_bee(&mut frame, pos, heading, self.phase + idx as f32 * 1.7, scale, false, false);
         }
 
-        // 7. Worker Bees buzzing in lively figure-8 orbits around every "working" agent
-        for (i, m) in members.iter().enumerate() {
-            if m.state != "working" {
-                continue;
-            }
-            let pt = node_pts[i];
-            let a = self.phase * 1.85 + i as f32 * 2.1;
-            let bx = pt.x + (node_r + 10.0) * a.cos();
-            let by = pt.y + (node_r + 7.0) * (a * 2.0).sin() * 0.65;
-            let dx = -(node_r + 10.0) * a.sin();
-            let dy = (node_r + 7.0) * 2.0 * (a * 2.0).cos() * 0.65;
-            let heading = dy.atan2(dx);
-            let scale = if self.compact { 0.72 } else { 0.88 };
-            draw_bee(&mut frame, Point::new(bx, by), heading, self.phase * 1.2 + i as f32, scale, false);
-        }
-
-        // 8. Queen Bee hovering over the Central Hive Hub (with tiny golden crown!)
+        // 7. Queen Bee hovering over the Central Hive Hub (with tiny golden crown!)
         let qx = center.x + (self.phase * 1.1).cos() * 5.5;
         let qy = center.y - hub_r * 0.42 + (self.phase * 2.2).sin() * 3.0;
         let q_heading = (self.phase * 1.1).sin() * -0.25;
@@ -552,26 +667,14 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
             self.phase * 0.9,
             if self.compact { 0.95 } else { 1.18 },
             true,
+            false,
         );
-
-        // 9. Ambient scout bees when no active edges/working agents exist so the Hive still feels alive
-        if edges.is_empty() && !members.iter().any(|m| m.state == "working") {
-            for s in 0..3 {
-                let a = self.phase * (0.7 + s as f32 * 0.22) + s as f32 * TAU / 3.0;
-                let rx = (w * 0.26).min(95.0);
-                let ry = (h * 0.24).min(68.0);
-                let pos = Point::new(center.x + rx * a.cos(), center.y + ry * (a * 1.5).sin());
-                let dx = -rx * a.sin();
-                let dy = ry * 1.5 * (a * 1.5).cos();
-                draw_bee(&mut frame, pos, dy.atan2(dx), self.phase + s as f32 * 2.3, 0.85, false);
-            }
-        }
 
         vec![frame.into_geometry()]
     }
 }
 
-/// Draw a vector bee with golden-striped body, flapping translucent wings, antennae, and optional Queen crown.
+/// Draw a vector bee with golden-striped body, flapping (or folded sleeping) wings, antennae, and optional Queen crown.
 fn draw_bee(
     frame: &mut canvas::Frame,
     pos: Point,
@@ -579,6 +682,7 @@ fn draw_bee(
     anim_t: f32,
     scale: f32,
     is_queen: bool,
+    sleeping: bool,
 ) {
     frame.with_save(|frame| {
         frame.translate(iced::Vector::new(pos.x, pos.y));
@@ -587,16 +691,25 @@ fn draw_bee(
         let body_rx = 6.2 * scale;
         let body_ry = 4.0 * scale;
 
-        // Flapping wings (upper + lower translucent white-cyan ovals)
-        let flap = (anim_t * 22.0).sin() * 0.45;
-        let wing_col = Color::from_rgba8(0xE8, 0xF7, 0xFF, 0.72);
-        let wing_stroke = Color::from_rgba8(0xB8, 0xDF, 0xFF, 0.55);
+        // Wings: fast flapping when awake, tucked/still when sleeping
+        let flap = if sleeping {
+            -0.35
+        } else {
+            (anim_t * 22.0).sin() * 0.45
+        };
+        let wing_col = Color::from_rgba8(0xE8, 0xF7, 0xFF, if sleeping { 0.42 } else { 0.72 });
+        let wing_stroke = Color::from_rgba8(0xB8, 0xDF, 0xFF, if sleeping { 0.35 } else { 0.55 });
 
         for sign in [-1.0_f32, 1.0_f32] {
             frame.with_save(|wf| {
-                wf.translate(iced::Vector::new(-0.5 * scale, sign * 2.2 * scale));
-                wf.rotate(sign * (0.65 + flap));
-                let wing = ellipse_path(0.0, sign * 3.0 * scale, 2.4 * scale, 4.4 * scale);
+                wf.translate(iced::Vector::new(-0.5 * scale, sign * 2.0 * scale));
+                wf.rotate(sign * (if sleeping { 0.3 } else { 0.65 + flap }));
+                let wing = ellipse_path(
+                    0.0,
+                    sign * (if sleeping { 1.8 } else { 3.0 }) * scale,
+                    2.2 * scale,
+                    (if sleeping { 3.2 } else { 4.4 }) * scale,
+                );
                 wf.fill(&wing, wing_col);
                 wf.stroke(
                     &wing,
@@ -624,9 +737,16 @@ fn draw_bee(
             },
         );
 
-        // Golden-yellow oval body
+        // Golden-yellow oval body (slightly softer tone when sleeping)
         let body = ellipse_path(0.0, 0.0, body_rx, body_ry);
-        frame.fill(&body, Color::from_rgb8(0xF8, 0xC4, 0x2F));
+        frame.fill(
+            &body,
+            if sleeping {
+                Color::from_rgb8(0xD9, 0xA8, 0x3A)
+            } else {
+                Color::from_rgb8(0xF8, 0xC4, 0x2F)
+            },
+        );
 
         // 2 crisp dark brown-black bee stripes
         let stripe_col = Color::from_rgb8(0x23, 0x18, 0x0C);
@@ -664,7 +784,7 @@ fn draw_bee(
         let ant = Path::new(|b| {
             b.move_to(Point::new(head_pt.x + scale, -scale));
             b.line_to(Point::new(head_pt.x + 3.4 * scale, -2.8 * scale));
-            b.move_to(Point::new(head_pt.x + 1.0 * scale, 1.0 * scale));
+            b.move_to(Point::new(head_pt.x + scale, scale));
             b.line_to(Point::new(head_pt.x + 3.4 * scale, 2.8 * scale));
         });
         frame.stroke(
@@ -729,6 +849,7 @@ fn draw_honeycomb_grid(frame: &mut canvas::Frame, w: f32, h: f32, phase: f32, bo
 pub struct SwarmTimelineCanvas<'a> {
     pub snap: &'a SwarmSnapshot,
     pub phase: f32,
+    pub replay_cursor: Option<f32>,
     pub bg_card: Color,
     pub border: Color,
     pub text_primary: Color,
@@ -855,7 +976,7 @@ impl<Message> canvas::Program<Message> for SwarmTimelineCanvas<'_> {
 
             if let (Some(s0), Some(s1)) = (min_seq, max_agent_seq) {
                 let x0 = label_w + ((s0.saturating_sub(1) as f32) / max_seq).clamp(0.0, 1.0) * track_w;
-                let x1 = if m.state == "working" {
+                let x1 = if m.state == "working" && self.replay_cursor.is_none() {
                     label_w + track_w
                 } else {
                     label_w + ((s1 as f32) / max_seq).clamp(0.0, 1.0) * track_w
@@ -887,7 +1008,7 @@ impl<Message> canvas::Program<Message> for SwarmTimelineCanvas<'_> {
             }
 
             // Pulsing live tip if working
-            if m.state == "working" {
+            if m.state == "working" && self.replay_cursor.is_none() {
                 let pulse = 0.5 + 0.5 * (self.phase * 4.0 + i as f32).sin();
                 frame.fill(
                     &Path::circle(Point::new(label_w + track_w, cy), 3.0 + pulse * 2.0),
@@ -896,14 +1017,18 @@ impl<Message> canvas::Program<Message> for SwarmTimelineCanvas<'_> {
             }
         }
 
-        // Right-edge NOW playhead
-        let now_x = label_w + track_w;
+        // Playhead line (sweeps during Replay, right edge in Live mode)
+        let play_frac = self
+            .replay_cursor
+            .map(|rc| (rc / max_seq).clamp(0.0, 1.0))
+            .unwrap_or(1.0);
+        let now_x = label_w + play_frac * track_w;
         let playhead = Path::line(Point::new(now_x, pad_t - 2.0), Point::new(now_x, h - 6.0));
         frame.stroke(
             &playhead,
             Stroke {
-                style: canvas::Style::Solid(Color { a: 0.55, ..honey_gold }),
-                width: 1.2,
+                style: canvas::Style::Solid(Color { a: 0.78, ..honey_gold }),
+                width: if self.replay_cursor.is_some() { 1.8 } else { 1.2 },
                 ..Stroke::default()
             },
         );

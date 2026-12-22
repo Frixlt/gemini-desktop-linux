@@ -1,6 +1,9 @@
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use iced::widget::{button, canvas, column, container, image, row, scrollable, space, text, text_input};
+use iced::widget::{
+    button, canvas, column, container, image, row, scrollable, slider, space, text, text_input,
+};
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Fill, Length, Rectangle, Renderer,
     Theme,
@@ -32,6 +35,16 @@ pub struct SwarmPanelState {
     pub active_tab: SwarmTab,
     pub demo_mode: bool,
     pub anim_phase: f32,
+    pub replay_active: bool,
+    pub replay_playing: bool,
+    pub replay_cursor: f32,
+    pub exporting_video: bool,
+    pub last_export_path: Option<PathBuf>,
+    pub known_swarms: HashSet<String>,
+    pub known_msg_seqs: HashMap<String, HashSet<usize>>,
+    pub msg_flight_starts: HashMap<String, HashMap<usize, f32>>,
+    pub prev_member_states: HashMap<String, HashMap<String, String>>,
+    pub wake_bursts: HashMap<String, HashMap<String, f32>>,
     pub loading: bool,
     pub posting: bool,
     pub stopping: bool,
@@ -49,6 +62,44 @@ impl SwarmPanelState {
             .clone()
             .filter(|c| !c.trim().is_empty())
             .unwrap_or_else(|| "main".to_string())
+    }
+
+    pub fn active_max_seq(&self) -> f32 {
+        if self.demo_mode {
+            return 9.0;
+        }
+        self.snapshot
+            .as_ref()
+            .map(|s| {
+                s.head_seq
+                    .max(s.messages.last().map(|m| m.seq).unwrap_or(1))
+                    .max(1) as f32
+            })
+            .unwrap_or(1.0)
+    }
+
+    /// Track new messages (launching 1 one-shot carrier bee flight per new seq) and wake transitions.
+    pub fn ingest_snapshot_events(&mut self, snap: &SwarmSnapshot) {
+        let sid = snap.swarm_id.clone();
+        let first_seen = self.known_swarms.insert(sid.clone());
+        let seen_seqs = self.known_msg_seqs.entry(sid.clone()).or_default();
+        let flights = self.msg_flight_starts.entry(sid.clone()).or_default();
+        let prev_states = self.prev_member_states.entry(sid.clone()).or_default();
+        let bursts = self.wake_bursts.entry(sid).or_default();
+
+        for msg in &snap.messages {
+            if seen_seqs.insert(msg.seq) && !first_seen {
+                flights.insert(msg.seq, self.anim_phase);
+            }
+        }
+        for m in &snap.members {
+            let key = m.name.to_lowercase();
+            let was_working = prev_states.get(&key).is_some_and(|st| st == "working");
+            if !first_seen && !was_working && m.state == "working" {
+                bursts.insert(key.clone(), self.anim_phase);
+            }
+            prev_states.insert(key, m.state.clone());
+        }
     }
 }
 
@@ -371,10 +422,17 @@ impl App {
         let success = pal.success;
         let danger = pal.danger;
 
+        let flight_starts = snap.and_then(|s| self.swarm.msg_flight_starts.get(&s.swarm_id));
+        let wake_bursts = snap.and_then(|s| self.swarm.wake_bursts.get(&s.swarm_id));
+        let replay_cursor = self.swarm.replay_active.then_some(self.swarm.replay_cursor);
+
         let hive_canvas = container(
             canvas(SwarmHiveCanvas {
                 snap,
                 phase: self.swarm.anim_phase,
+                flight_starts,
+                wake_bursts,
+                replay_cursor,
                 bg: bg_sidebar,
                 bg_card: bg_composer,
                 border: border_subtle,
@@ -401,8 +459,14 @@ impl App {
 
         let mut content = column![hive_canvas].spacing(10).padding([8, 12]).width(Fill);
 
-        // Metrics + profile legend strip
+        // Replay/Export bar + Metrics + profile legend strip
         if let Some(s) = snap {
+            let max_seq = s
+                .head_seq
+                .max(s.messages.last().map(|m| m.seq).unwrap_or(1))
+                .max(1) as f32;
+            content = content.push(self.view_swarm_replay_bar(max_seq));
+
             let working_n = s.members.iter().filter(|m| m.state == "working").count();
             let total_wakes: usize = s.members.iter().map(|m| m.wake_count).sum();
             let stats_row = row![
@@ -460,6 +524,7 @@ impl App {
                     canvas(SwarmTimelineCanvas {
                         snap: s,
                         phase: self.swarm.anim_phase,
+                        replay_cursor,
                         bg_card: bg_composer,
                         border: border_subtle,
                         text_primary,
@@ -529,11 +594,14 @@ impl App {
         let total_wakes: usize = snap.members.iter().map(|m| m.wake_count).sum();
         let timeline_h = (32.0 + (snap.members.len().max(1) as f32) * 26.0).clamp(84.0, 220.0);
 
+        let replay_cursor = self.swarm.replay_active.then_some(self.swarm.replay_cursor);
+        let max_seq = snap.head_seq.max(1) as f32;
         let hive_snap = snap.clone();
         let hive_canvas = container(
             canvas(OwnedSwarmHiveCanvas {
                 snap: hive_snap,
                 phase: self.swarm.anim_phase,
+                replay_cursor,
                 bg: bg_sidebar,
                 bg_card: bg_composer,
                 border: border_subtle,
@@ -557,6 +625,8 @@ impl App {
             },
             ..container::Style::default()
         });
+
+        let replay_bar = self.view_swarm_replay_bar(max_seq);
 
         let stats_row = row![
             self.swarm_stat_pill("Agents", format!("{}/{}", working_n, snap.members.len()), success),
@@ -595,6 +665,7 @@ impl App {
             canvas(OwnedSwarmTimelineCanvas {
                 snap,
                 phase: self.swarm.anim_phase,
+                replay_cursor,
                 bg_card: bg_composer,
                 border: border_subtle,
                 text_primary,
@@ -619,6 +690,7 @@ impl App {
 
         let content = column![
             hive_canvas,
+            replay_bar,
             stats_row,
             scrollable(legend).direction(scrollable::Direction::Horizontal(
                 scrollable::Scrollbar::new().width(3).scroller_width(3),
@@ -794,6 +866,122 @@ impl App {
         scrollable(feed).width(Fill).height(Fill).into()
     }
 
+    fn view_swarm_replay_bar(&self, max_seq: f32) -> Element<'_, Message> {
+        let pal = &self.palette;
+        let bg_composer = pal.bg_composer;
+        let bg_hover = pal.bg_hover;
+        let border_subtle = pal.border_subtle;
+        let text_secondary = pal.text_secondary;
+        let text_muted = pal.text_muted;
+        let accent = pal.accent;
+        let honey = Color::from_rgb8(0xF5, 0xB8, 0x2E);
+        let honey_soft = Color::from_rgba8(0xF5, 0xB8, 0x2E, 0.16);
+
+        let play_label = if !self.swarm.replay_active {
+            "▶ Replay"
+        } else if self.swarm.replay_playing {
+            "⏸ Pause"
+        } else {
+            "▶ Play"
+        };
+        let replay_on = self.swarm.replay_active;
+        let exporting = self.swarm.exporting_video;
+
+        let mut controls = row![
+            button(
+                text(play_label)
+                    .size(11.0)
+                    .font(font_medium())
+                    .color(if replay_on { honey } else { text_secondary }),
+            )
+            .on_press(Message::ToggleSwarmReplay)
+            .padding([4, 8])
+            .style(move |_, status| {
+                if replay_on {
+                    button::Style {
+                        background: Some(Background::Color(honey_soft)),
+                        text_color: honey,
+                        border: Border {
+                            radius: 7.0.into(),
+                            width: 1.0,
+                            color: honey,
+                        },
+                        ..button::Style::default()
+                    }
+                } else {
+                    ghost_btn_style(status, bg_hover, text_secondary, 7.0)
+                }
+            }),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center);
+
+        if self.swarm.replay_active {
+            controls = controls.push(
+                button(text("Live").size(10.5).font(font_medium()).color(accent))
+                    .on_press(Message::ExitSwarmReplay)
+                    .padding([4, 7])
+                    .style(move |_, status| ghost_btn_style(status, bg_hover, accent, 7.0)),
+            );
+        }
+
+        controls = controls.push(space::horizontal());
+
+        if let Some(ref p) = self.swarm.last_export_path {
+            controls = controls.push(
+                button(text("Open MP4").size(10.5).font(font_medium()).color(accent))
+                    .on_press(Message::OpenLocalFile(p.clone()))
+                    .padding([4, 7])
+                    .style(move |_, status| ghost_btn_style(status, bg_hover, accent, 7.0)),
+            );
+        }
+
+        controls = controls.push(
+            button(
+                text(if exporting { "Exporting..." } else { "Export MP4" })
+                    .size(11.0)
+                    .font(font_medium())
+                    .color(if exporting { text_muted } else { honey }),
+            )
+            .on_press_maybe((!exporting).then_some(Message::ExportSwarmVideo))
+            .padding([4, 8])
+            .style(move |_, status| ghost_btn_style(status, bg_hover, honey, 7.0)),
+        );
+
+        let mut bar_col = column![controls].spacing(6).width(Fill);
+        if self.swarm.replay_active {
+            let max_end = (max_seq + 0.8).max(1.0);
+            let cur = self.swarm.replay_cursor.clamp(0.0, max_end);
+            let seq_now = (cur.ceil() as usize).min(max_seq as usize);
+            bar_col = bar_col.push(
+                row![
+                    slider(0.0..=max_end, cur, Message::SeekSwarmReplay)
+                        .step(0.05_f32)
+                        .width(Fill),
+                    text(format!("#{seq_now}/#{}", max_seq as usize))
+                        .size(10.5)
+                        .color(honey),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        }
+
+        container(bar_col)
+            .padding([6, 8])
+            .width(Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(bg_composer)),
+                border: Border {
+                    radius: 9.0.into(),
+                    width: 1.0,
+                    color: border_subtle,
+                },
+                ..container::Style::default()
+            })
+            .into()
+    }
+
     fn swarm_stat_pill<'a>(
         &'a self,
         label: &'a str,
@@ -917,11 +1105,17 @@ impl App {
         let mut content = column![].spacing(10).padding([8, 12]).width(Fill);
 
         // Compact live Bee Hive preview right at the top of Overview
+        let flight_starts = self.swarm.msg_flight_starts.get(&snap.swarm_id);
+        let wake_bursts = self.swarm.wake_bursts.get(&snap.swarm_id);
+        let replay_cursor = self.swarm.replay_active.then_some(self.swarm.replay_cursor);
         content = content.push(
             container(
                 canvas(SwarmHiveCanvas {
                     snap: Some(snap),
                     phase: self.swarm.anim_phase,
+                    flight_starts,
+                    wake_bursts,
+                    replay_cursor,
                     bg: bg_sidebar,
                     bg_card: bg_composer,
                     border: border_subtle,
@@ -1494,6 +1688,7 @@ impl App {
 struct OwnedSwarmHiveCanvas {
     snap: SwarmSnapshot,
     phase: f32,
+    replay_cursor: Option<f32>,
     bg: Color,
     bg_card: Color,
     border: Color,
@@ -1519,6 +1714,9 @@ impl<Message> canvas::Program<Message> for OwnedSwarmHiveCanvas {
         let prog = SwarmHiveCanvas {
             snap: Some(&self.snap),
             phase: self.phase,
+            flight_starts: None,
+            wake_bursts: None,
+            replay_cursor: self.replay_cursor,
             bg: self.bg,
             bg_card: self.bg_card,
             border: self.border,
@@ -1538,6 +1736,7 @@ impl<Message> canvas::Program<Message> for OwnedSwarmHiveCanvas {
 struct OwnedSwarmTimelineCanvas {
     snap: SwarmSnapshot,
     phase: f32,
+    replay_cursor: Option<f32>,
     bg_card: Color,
     border: Color,
     text_primary: Color,
@@ -1561,6 +1760,7 @@ impl<Message> canvas::Program<Message> for OwnedSwarmTimelineCanvas {
         let prog = SwarmTimelineCanvas {
             snap: &self.snap,
             phase: self.phase,
+            replay_cursor: self.replay_cursor,
             bg_card: self.bg_card,
             border: self.border,
             text_primary: self.text_primary,
