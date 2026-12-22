@@ -118,6 +118,21 @@ impl AppTheme {
         settings.spacing = 14.0.into();
         settings
     }
+
+    /// Compact markdown typography for narrow side panels such as the Swarm Board.
+    pub fn markdown_settings_compact(&self) -> markdown::Settings {
+        let mut settings = self.markdown_settings();
+        settings.text_size = 12.0.into();
+        settings.h1_size = 15.5.into();
+        settings.h2_size = 14.5.into();
+        settings.h3_size = 13.5.into();
+        settings.h4_size = 12.5.into();
+        settings.h5_size = 12.0.into();
+        settings.h6_size = 11.5.into();
+        settings.code_size = 11.0.into();
+        settings.spacing = 6.0.into();
+        settings
+    }
 }
 pub(super) fn omarchy_current_dir() -> Option<PathBuf> {
     if let Ok(state_home) = std::env::var("XDG_STATE_HOME")

@@ -100,6 +100,7 @@ pub(super) const TABLE_CELL_LINE_HEIGHT: f32 = 1.55;
 pub(crate) enum CopyTarget {
     Message(usize),
     CanvasPreview,
+    SwarmBoard(usize),
 }
 
 /// Precomputed metadata to avoid rescanning line count and format on every frame when rendering Canvas cards.

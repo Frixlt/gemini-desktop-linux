@@ -13,6 +13,7 @@ use crate::icons::Icon;
 use crate::ipc_swarm::{
     SwarmBoardMessage, SwarmListResponse, SwarmMember, SwarmScreenshotRef, SwarmSnapshot,
 };
+use crate::markdown_view::{self, CopyTarget, ParsedMarkdown, RenderContext};
 use crate::swarm_viz::{
     SwarmHiveCanvas, SwarmTimelineCanvas, build_demo_snapshot, profile_color, state_color,
 };
@@ -29,7 +30,7 @@ pub enum SwarmTab {
     Board,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct SwarmPanelState {
     pub open: bool,
     pub active_tab: SwarmTab,
@@ -45,6 +46,7 @@ pub struct SwarmPanelState {
     pub msg_flight_starts: HashMap<String, HashMap<usize, f32>>,
     pub prev_member_states: HashMap<String, HashMap<String, String>>,
     pub wake_bursts: HashMap<String, HashMap<String, f32>>,
+    pub parsed_board_md: HashMap<(String, usize), (String, ParsedMarkdown)>,
     pub loading: bool,
     pub posting: bool,
     pub stopping: bool,
@@ -78,6 +80,32 @@ impl SwarmPanelState {
             .unwrap_or(1.0)
     }
 
+    pub fn parsed_board_markdown(&self, seq: usize) -> Option<&ParsedMarkdown> {
+        let sid = if self.demo_mode {
+            "demo-hive"
+        } else {
+            self.snapshot.as_ref()?.swarm_id.as_str()
+        };
+        self.parsed_board_md
+            .get(&(sid.to_string(), seq))
+            .map(|(_, parsed)| parsed)
+    }
+
+    pub fn ensure_demo_markdown(&mut self) {
+        let snap = build_demo_snapshot(0.0);
+        for msg in &snap.messages {
+            let key = (snap.swarm_id.clone(), msg.seq);
+            let needs_parse = self
+                .parsed_board_md
+                .get(&key)
+                .is_none_or(|(raw, _)| raw != &msg.text);
+            if needs_parse {
+                let parsed = ParsedMarkdown::parse(&msg.text);
+                self.parsed_board_md.insert(key, (msg.text.clone(), parsed));
+            }
+        }
+    }
+
     /// Track new messages (launching 1 one-shot carrier bee flight per new seq) and wake transitions.
     pub fn ingest_snapshot_events(&mut self, snap: &SwarmSnapshot) {
         let sid = snap.swarm_id.clone();
@@ -85,11 +113,21 @@ impl SwarmPanelState {
         let seen_seqs = self.known_msg_seqs.entry(sid.clone()).or_default();
         let flights = self.msg_flight_starts.entry(sid.clone()).or_default();
         let prev_states = self.prev_member_states.entry(sid.clone()).or_default();
-        let bursts = self.wake_bursts.entry(sid).or_default();
+        let bursts = self.wake_bursts.entry(sid.clone()).or_default();
 
         for msg in &snap.messages {
             if seen_seqs.insert(msg.seq) && !first_seen {
                 flights.insert(msg.seq, self.anim_phase);
+            }
+            let md_key = (sid.clone(), msg.seq);
+            let needs_parse = self
+                .parsed_board_md
+                .get(&md_key)
+                .is_none_or(|(raw, _)| raw != &msg.text);
+            if needs_parse {
+                let parsed = ParsedMarkdown::parse(&msg.text);
+                self.parsed_board_md
+                    .insert(md_key, (msg.text.clone(), parsed));
             }
         }
         for m in &snap.members {
@@ -824,6 +862,28 @@ impl App {
                 .map(|m| format!("@{m}"))
                 .collect::<Vec<_>>()
                 .join(" ");
+            let body_el: Element<'_, Message> =
+                if let Some(parsed) = self.swarm.parsed_board_markdown(msg.seq) {
+                    markdown_view::view(
+                        parsed,
+                        self.palette.markdown_settings_compact(),
+                        &self.palette,
+                        self.locale,
+                        RenderContext {
+                            message_idx: msg.seq,
+                            copy_target: CopyTarget::SwarmBoard(msg.seq),
+                            generated_images: &[],
+                            artifacts: &[],
+                            artifact_metas: &[],
+                            image_cache: &self.library_image_cache,
+                            failed_images: &self.failed_image_keys,
+                            inflight_images: &self.inflight_image_keys,
+                            loading_phase: self.loading_phase,
+                        },
+                    )
+                } else {
+                    text(msg.text).size(11.5).color(text_secondary).into()
+                };
             let mut card = column![
                 row![
                     text(format!("#{}", msg.seq))
@@ -841,9 +901,9 @@ impl App {
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
-                text(msg.text).size(11.5).color(text_secondary),
+                body_el,
             ]
-            .spacing(4);
+            .spacing(5);
             if !mentions.is_empty() {
                 card = card.push(text(mentions).size(10.5).color(accent));
             }
@@ -1649,11 +1709,32 @@ impl App {
         .spacing(6)
         .align_y(Alignment::Center);
 
-        let mut card = column![
-            header,
-            text(msg.text.as_str()).size(11.5).color(text_secondary),
-        ]
-        .spacing(4);
+        let body_el: Element<'a, Message> =
+            if let Some(parsed) = self.swarm.parsed_board_markdown(msg.seq) {
+                markdown_view::view(
+                    parsed,
+                    self.palette.markdown_settings_compact(),
+                    &self.palette,
+                    self.locale,
+                    RenderContext {
+                        message_idx: msg.seq,
+                        copy_target: CopyTarget::SwarmBoard(msg.seq),
+                        generated_images: &[],
+                        artifacts: &[],
+                        artifact_metas: &[],
+                        image_cache: &self.library_image_cache,
+                        failed_images: &self.failed_image_keys,
+                        inflight_images: &self.inflight_image_keys,
+                        loading_phase: self.loading_phase,
+                    },
+                )
+            } else {
+                text(msg.text.as_str())
+                    .size(11.5)
+                    .color(text_secondary)
+                    .into()
+            };
+        let mut card = column![header, body_el].spacing(5);
 
         if !msg.mentions.is_empty() {
             let mentions = msg

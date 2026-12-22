@@ -91,6 +91,7 @@ impl App {
                     self.swarm.replay_active = true;
                     self.swarm.replay_playing = true;
                     self.swarm.replay_cursor = 0.0;
+                    self.swarm.ensure_demo_markdown();
                 } else {
                     self.swarm.replay_active = false;
                     self.swarm.replay_playing = false;

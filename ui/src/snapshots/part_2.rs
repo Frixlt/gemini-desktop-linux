@@ -261,3 +261,50 @@ pub(super) fn swarm_hive_demo_snapshot() {
         "swarm-hive-demo-dark",
     );
 }
+
+#[test]
+pub(super) fn swarm_board_markdown_latex_snapshot() {
+    if out_dir().is_none() || !wanted("swarm-board-md") {
+        return;
+    }
+    let mut app = sample_app(ThemeMode::Dark);
+    app.swarm.open = true;
+    app.swarm.active_tab = crate::swarm_panel::SwarmTab::Board;
+    app.swarm.selected_swarm_id = Some("work-md-test".to_string());
+    let mut snap = crate::swarm_viz::build_demo_snapshot(0.0);
+    snap.swarm_id = "work-md-test".to_string();
+    snap.messages = vec![
+        crate::ipc_swarm::SwarmBoardMessage {
+            seq: 11,
+            author: "pelvis_fixer".to_string(),
+            profile: "default".to_string(),
+            channel: "main".to_string(),
+            text: "@integrator Готова правка **`fp4`** в `runs/sonnet_v1/patches/final_polish.py`:\n\n1. Профиль огибающей для $t \\in [0.14, 0.60]$:\n$$\\Delta r(t) = +14.0\\,\\text{mm} \\cdot \\exp\\!\\left(-\\frac{(t - 0.24)^2}{2\\sigma^2}\\right)$$\n2. Результаты локального прогона:\n- **Unit**: **93/93 OK**\n- `SI110` (`front_kick_110`): **$2 \\to 0$** (при $\\sigma = 0.11$)\n- `BOW95`: **`6.25 mm`** ($\\le 7.50\\,\\text{mm}$)".to_string(),
+            mentions: vec!["integrator".to_string()],
+            timestamp: 1_760_000_000,
+            screenshots: vec![],
+        },
+        crate::ipc_swarm::SwarmBoardMessage {
+            seq: 13,
+            author: "integrator".to_string(),
+            profile: "default".to_string(),
+            channel: "main".to_string(),
+            text: "### Сводка QA v7 (`fp4`)\n\n| Метрика | Было | Стало |\n| --- | --- | --- |\n| `shaft_bow_mm` | 12 | **0** |\n| `intersection_pairs` | 7 | **0** |\n| `thigh_profile` | 381 | **173** |".to_string(),
+            mentions: vec!["pelvis_fixer".to_string()],
+            timestamp: 1_760_000_060,
+            screenshots: vec![],
+        },
+    ];
+    snap.head_seq = 13;
+    app.swarm.ingest_snapshot_events(&snap);
+    app.swarm.snapshot = Some(snap);
+    app.window_width = 1120.0;
+    app.window_height = 820.0;
+    shoot_sized(
+        app.view(window::Id::unique()),
+        (1120.0, 820.0),
+        &app.cached_iced_theme,
+        "swarm-board-md-dark",
+    );
+}
+

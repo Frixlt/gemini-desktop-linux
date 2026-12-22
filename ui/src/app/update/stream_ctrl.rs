@@ -185,6 +185,9 @@ impl App {
                         .canvas_preview
                         .as_ref()
                         .and_then(|p| p.parsed_markdown.as_ref()),
+                    markdown_view::CopyTarget::SwarmBoard(seq) => {
+                        self.swarm.parsed_board_markdown(seq)
+                    }
                 };
                 if let Some(raw) = parsed.and_then(|p| p.table_raw_markdown(block_idx)) {
                     let content = raw.to_string();
@@ -203,6 +206,9 @@ impl App {
                         .canvas_preview
                         .as_ref()
                         .and_then(|p| p.parsed_markdown.as_ref()),
+                    markdown_view::CopyTarget::SwarmBoard(seq) => {
+                        self.swarm.parsed_board_markdown(seq)
+                    }
                 };
                 if let Some(code) = parsed.and_then(|p| p.code_block_text(block_idx, code_idx)) {
                     let content = code.to_string();
