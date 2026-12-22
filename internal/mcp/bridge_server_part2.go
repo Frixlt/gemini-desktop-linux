@@ -217,8 +217,9 @@ type BridgeServer struct {
 	jobOrder []string
 	jobSeq   atomic.Uint64
 
-	swarmStore   *swarm.Store
-	swarmHubMode bool
+	swarmStore           *swarm.Store
+	swarmHubMode         bool
+	swarmAllowedProfiles []string
 }
 
 // Close cancels all running background jobs and closes the daemon HTTP connection pool.

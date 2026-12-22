@@ -22,6 +22,11 @@ func (s *BridgeServer) SetSwarmHubMode(enabled bool) {
 	s.swarmHubMode = enabled
 }
 
+// SetSwarmAllowedProfiles restricts cross-account swarm routing and discovery to a specific set of profiles (e.g. default, 3, 4).
+func (s *BridgeServer) SetSwarmAllowedProfiles(profiles []string) {
+	s.swarmAllowedProfiles = profiles
+}
+
 func (s *BridgeServer) getSwarmStore() *swarm.Store {
 	if s.swarmStore != nil {
 		return s.swarmStore
@@ -293,7 +298,7 @@ func (s *BridgeServer) handleSwarmRead(rawArgs json.RawMessage) bridgeToolCallRe
 		if serr == nil {
 			payload["members"] = members
 			payload["plan"] = plan
-			payload["profiles"] = swarm.DiscoverProfiles(store, s.swarmHubMode)
+			payload["profiles"] = swarm.DiscoverProfilesAllowed(store, s.swarmHubMode, s.swarmAllowedProfiles)
 		}
 	}
 	b, _ := json.MarshalIndent(payload, "", "  ")
@@ -386,7 +391,7 @@ func (s *BridgeServer) handleSwarmList() bridgeToolCallResult {
 	if err != nil {
 		return bridgeErrorResult(err)
 	}
-	profiles := swarm.DiscoverProfiles(store, s.swarmHubMode)
+	profiles := swarm.DiscoverProfilesAllowed(store, s.swarmHubMode, s.swarmAllowedProfiles)
 	totalActive, totalCap := 0, 0
 	for _, p := range profiles {
 		if p.Online {

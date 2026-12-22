@@ -204,10 +204,14 @@ func (s *BridgeServer) handleRun(ctx context.Context, rawArgs json.RawMessage, p
 	externalOrch := args.ExternalOrchestrator || s.swarmHubMode
 	reqProfile := strings.TrimSpace(args.Profile)
 	localProf := activeLocalProfileName()
-	if swarmID != "" || reqProfile != "" {
+	if swarmID != "" || reqProfile != "" || len(s.swarmAllowedProfiles) > 0 {
 		store := s.getSwarmStore()
-		if strings.EqualFold(reqProfile, "auto") || (reqProfile != "" && !strings.EqualFold(reqProfile, localProf)) {
-			ep, perr := swarm.SelectBestProfile(store, reqProfile, externalOrch)
+		useRouter := strings.EqualFold(reqProfile, "auto") ||
+			strings.Contains(reqProfile, ",") ||
+			(reqProfile != "" && !strings.EqualFold(swarm.NormalizeProfileName(reqProfile), localProf)) ||
+			(reqProfile == "" && len(s.swarmAllowedProfiles) > 0)
+		if useRouter {
+			ep, perr := swarm.SelectBestProfileFrom(store, reqProfile, externalOrch, s.swarmAllowedProfiles)
 			if perr != nil {
 				return bridgeErrorResult(perr)
 			}

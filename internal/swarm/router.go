@@ -28,9 +28,21 @@ type ProfileEndpoint struct {
 
 // DiscoverProfiles inspects all configured Gemini account profiles and checks live daemon sockets.
 func DiscoverProfiles(store *Store, externalOrchestrator bool) []ProfileEndpoint {
+	return DiscoverProfilesAllowed(store, externalOrchestrator, nil)
+}
+
+// DiscoverProfilesAllowed inspects configured Gemini account profiles, optionally restricted to an allowed subset.
+func DiscoverProfilesAllowed(store *Store, externalOrchestrator bool, allowed []string) []ProfileEndpoint {
 	profs, err := config.ListProfiles()
 	if err != nil || len(profs) == 0 {
 		profs = []string{"default"}
+	}
+	var allowSet map[string]struct{}
+	if len(allowed) > 0 {
+		allowSet = make(map[string]struct{}, len(allowed))
+		for _, a := range allowed {
+			allowSet[normalizeProfileName(a)] = struct{}{}
+		}
 	}
 	activeCounts := map[string]int{}
 	if store != nil {
@@ -41,6 +53,11 @@ func DiscoverProfiles(store *Store, externalOrchestrator bool) []ProfileEndpoint
 	out := make([]ProfileEndpoint, 0, len(profs))
 	for _, raw := range profs {
 		prof := normalizeProfileName(raw)
+		if allowSet != nil {
+			if _, ok := allowSet[prof]; !ok {
+				continue
+			}
+		}
 		sock, err := config.SocketPathForProfile(raw)
 		if err != nil {
 			continue
@@ -67,10 +84,37 @@ func DiscoverProfiles(store *Store, externalOrchestrator bool) []ProfileEndpoint
 	return out
 }
 
-// SelectBestProfile picks the requested profile or the least-loaded online profile when requested is "auto".
+// SelectBestProfile picks the requested profile, comma-separated subset (e.g. "1,3,4"),
+// or the least-loaded online profile when requested is "auto".
 func SelectBestProfile(store *Store, requested string, externalOrchestrator bool) (ProfileEndpoint, error) {
-	endpoints := DiscoverProfiles(store, externalOrchestrator)
+	return SelectBestProfileFrom(store, requested, externalOrchestrator, nil)
+}
+
+// SelectBestProfileFrom picks the best online profile with free slots, respecting an optional allowed pool.
+func SelectBestProfileFrom(store *Store, requested string, externalOrchestrator bool, allowed []string) (ProfileEndpoint, error) {
 	req := strings.TrimSpace(requested)
+	pool := allowed
+	if strings.Contains(req, ",") {
+		inlinePool := ParseProfileList(req)
+		if len(allowed) > 0 {
+			allowSet := make(map[string]struct{}, len(allowed))
+			for _, a := range allowed {
+				allowSet[normalizeProfileName(a)] = struct{}{}
+			}
+			var inter []string
+			for _, p := range inlinePool {
+				if _, ok := allowSet[p]; ok {
+					inter = append(inter, p)
+				}
+			}
+			pool = inter
+		} else {
+			pool = inlinePool
+		}
+		req = "auto"
+	}
+
+	endpoints := DiscoverProfilesAllowed(store, externalOrchestrator, pool)
 	if req != "" && !strings.EqualFold(req, "auto") {
 		want := normalizeProfileName(req)
 		for _, ep := range endpoints {
@@ -84,7 +128,7 @@ func SelectBestProfile(store *Store, requested string, externalOrchestrator bool
 				return ep, nil
 			}
 		}
-		return ProfileEndpoint{}, fmt.Errorf("profile %q not found", want)
+		return ProfileEndpoint{}, fmt.Errorf("profile %q not found or not in allowed swarm pool", want)
 	}
 
 	var candidates []ProfileEndpoint

@@ -125,3 +125,19 @@ func TestWakeLimitAndStopGuardrail(t *testing.T) {
 		t.Fatalf("expected ErrSwarmStopped after Stop, got %v", err)
 	}
 }
+
+func TestParseProfileListAndNormalization(t *testing.T) {
+	if got := NormalizeProfileName("1"); got != "default" {
+		t.Fatalf("expected 1 -> default, got %q", got)
+	}
+	got := ParseProfileList("1, 3, 4, default, auto")
+	want := []string{"default", "3", "4"}
+	if len(got) != len(want) {
+		t.Fatalf("unexpected parsed profiles: %v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("profile[%d]=%q, want %q", i, got[i], want[i])
+		}
+	}
+}

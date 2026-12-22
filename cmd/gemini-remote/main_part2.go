@@ -11,6 +11,7 @@ import (
 	"github.com/sam/gemini-remote-linux/internal/mcp"
 	"github.com/sam/gemini-remote-linux/internal/proto"
 	"github.com/sam/gemini-remote-linux/internal/robin"
+	"github.com/sam/gemini-remote-linux/internal/swarm"
 	"github.com/sam/gemini-remote-linux/internal/tools"
 	"os"
 	"strconv"
@@ -297,6 +298,7 @@ func fatalf(format string, args ...any) {
 func handleMCPServe(ctx context.Context, cfg *config.Config, authMgr *auth.Manager, args []string) {
 	swarmHub := false
 	httpAddr := ""
+	profilesRaw := ""
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--swarm-hub":
@@ -306,9 +308,16 @@ func handleMCPServe(ctx context.Context, cfg *config.Config, authMgr *auth.Manag
 				i++
 				httpAddr = strings.TrimSpace(args[i])
 			}
+		case "--profiles":
+			if i+1 < len(args) {
+				i++
+				profilesRaw = strings.TrimSpace(args[i])
+			}
 		default:
 			if strings.HasPrefix(args[i], "--http-addr=") {
 				httpAddr = strings.TrimSpace(strings.TrimPrefix(args[i], "--http-addr="))
+			} else if strings.HasPrefix(args[i], "--profiles=") {
+				profilesRaw = strings.TrimSpace(strings.TrimPrefix(args[i], "--profiles="))
 			}
 		}
 	}
@@ -320,8 +329,11 @@ func handleMCPServe(ctx context.Context, cfg *config.Config, authMgr *auth.Manag
 	if swarmHub || httpAddr != "" {
 		srv.SetSwarmHubMode(true)
 	}
+	if allowed := swarm.ParseProfileList(profilesRaw); len(allowed) > 0 {
+		srv.SetSwarmAllowedProfiles(allowed)
+	}
 	if httpAddr != "" {
-		fmt.Fprintf(os.Stderr, "[mcp] Swarm Hub HTTP MCP listening on %s (up to 15 agents/profile across all online profiles)\n", httpAddr)
+		fmt.Fprintf(os.Stderr, "[mcp] Swarm Hub HTTP MCP listening on %s (up to 15 agents/profile)\n", httpAddr)
 		if err := srv.ServeHTTP(ctx, httpAddr); err != nil && ctx.Err() == nil {
 			fatalf("MCP HTTP hub error: %v", err)
 		}

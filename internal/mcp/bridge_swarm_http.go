@@ -35,7 +35,7 @@ func (s *BridgeServer) ServeHTTP(ctx context.Context, addr string) error {
 				"version":   bridgeServerVersion,
 				"swarm_hub": s.swarmHubMode,
 				"max_slots": swarm.MaxParallelPerProfile,
-				"profiles":  swarm.DiscoverProfiles(s.getSwarmStore(), s.swarmHubMode),
+				"profiles":  swarm.DiscoverProfilesAllowed(s.getSwarmStore(), s.swarmHubMode, s.swarmAllowedProfiles),
 			})
 			return
 		}

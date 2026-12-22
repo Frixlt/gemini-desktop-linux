@@ -191,12 +191,36 @@ func normalizeChannel(raw string) string {
 	return ch
 }
 
-func normalizeProfileName(raw string) string {
+// NormalizeProfileName maps empty, "default", and "1" to the canonical "default" profile name.
+func NormalizeProfileName(raw string) string {
 	p := strings.TrimSpace(raw)
-	if p == "" || strings.EqualFold(p, "default") {
+	if p == "" || strings.EqualFold(p, "default") || p == "1" {
 		return "default"
 	}
 	return p
+}
+
+// ParseProfileList splits a comma-separated profile specification (e.g. "1,3,4") into unique canonical names.
+func ParseProfileList(raw string) []string {
+	var out []string
+	seen := map[string]struct{}{}
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" || strings.EqualFold(part, "auto") {
+			continue
+		}
+		norm := NormalizeProfileName(part)
+		if _, ok := seen[norm]; ok {
+			continue
+		}
+		seen[norm] = struct{}{}
+		out = append(out, norm)
+	}
+	return out
+}
+
+func normalizeProfileName(raw string) string {
+	return NormalizeProfileName(raw)
 }
 
 // ParseMentions extracts unique lowercased @mentions from post text.
