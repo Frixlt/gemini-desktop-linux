@@ -1,7 +1,15 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
 
 use crate::ipc::{request_json, url_encode_query};
+
+fn null_to_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SwarmProfileEndpoint {
@@ -39,9 +47,9 @@ pub struct SwarmSummary {
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 pub struct SwarmListResponse {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub swarms: Vec<SwarmSummary>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub profiles: Vec<SwarmProfileEndpoint>,
     #[serde(default)]
     pub total_active_slots: usize,
@@ -71,7 +79,7 @@ pub struct SwarmPlanThread {
     pub now: String,
     #[serde(default)]
     pub state: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub tasks: Vec<String>,
 }
 
@@ -79,9 +87,9 @@ pub struct SwarmPlanThread {
 pub struct SwarmPlan {
     #[serde(default)]
     pub goal: Option<SwarmPlanGoal>,
-    #[serde(default)]
-    pub tasks: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
+    pub tasks: BTreeMap<String, String>,
+    #[serde(default, deserialize_with = "null_to_default")]
     pub threads: Vec<SwarmPlanThread>,
     #[serde(default)]
     pub stopped: bool,
@@ -101,7 +109,7 @@ pub struct SwarmMember {
     pub job_id: String,
     #[serde(default)]
     pub conversation_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub channels: Vec<String>,
     #[serde(default)]
     pub state: String,
@@ -135,9 +143,9 @@ pub struct SwarmBoardMessage {
     pub channel: String,
     #[serde(default)]
     pub text: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub mentions: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub screenshots: Vec<String>,
 }
 
@@ -173,15 +181,15 @@ pub struct SwarmSnapshot {
     pub plan: SwarmPlan,
     #[serde(default)]
     pub head_seq: usize,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub members: Vec<SwarmMember>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub messages: Vec<SwarmBoardMessage>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub screenshots: Vec<SwarmScreenshotRef>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub channels: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub profile_slots: BTreeMap<String, SwarmProfileSlot>,
     #[serde(default)]
     pub total_active: usize,

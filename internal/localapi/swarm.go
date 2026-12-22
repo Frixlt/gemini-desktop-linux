@@ -26,7 +26,13 @@ func (s *Server) handleListSwarms(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
+	if items == nil {
+		items = []swarm.Summary{}
+	}
 	profiles := swarm.DiscoverProfiles(store, false)
+	if profiles == nil {
+		profiles = []swarm.ProfileEndpoint{}
+	}
 	totalActive, totalCap := 0, 0
 	for _, p := range profiles {
 		if p.Online {
