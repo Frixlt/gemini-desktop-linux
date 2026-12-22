@@ -141,8 +141,33 @@ impl App {
                 st.fast_mode,
                 Msg::ToggleFastMode,
             ));
+            if st.fast_mode {
+                col = col.push(switch_row(
+                    "Plan mode (experimental)",
+                    st.plan_note(),
+                    st.fast_plan,
+                    Msg::ToggleFastPlan,
+                ));
+            }
             if st.fast_mode || st.live.has_key {
                 col = col.push(self.view_live_key());
+            }
+            col = col.push(switch_row(
+                "Chrome control (experimental)",
+                "Works on web pages in a new Chrome tab. It does not touch the tabs you are using",
+                st.chrome,
+                Msg::ToggleChrome,
+            ));
+            if st.chrome || st.chrome_has_key {
+                col = col.push(self.view_chrome_key());
+            }
+            if let Some(warning) = st.slow_pc_warning() {
+                col = col.push(
+                    text(t(loc, warning))
+                        .size(12)
+                        .color(pal.warning)
+                        .wrapping(text::Wrapping::WordOrGlyph),
+                );
             }
             col = col.push(
                 row![
@@ -186,7 +211,7 @@ impl App {
                 .push(
                     row![
                         note(t(loc, "API key saved").to_string(), pal.text_primary),
-                        self.cu_button(t(loc, "Remove key"), false, idle.then_some(Message::ComputerUse(Msg::ClearKey))),
+                        self.cu_button(t(loc, "Remove key"), false, idle.then_some(Message::ComputerUse(Msg::ClearKey(Key::Live)))),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
@@ -208,30 +233,91 @@ impl App {
                     pal.text_muted,
                 ));
         } else {
-            let filled = !self.computer_use.key_input.0.trim().is_empty();
-            let save = (idle && filled).then_some(Message::ComputerUse(Msg::SaveKey));
             col = col
-                .push(
-                    row![
-                        text_input(t(loc, "Gemini API key"), &self.computer_use.key_input.0)
-                            .secure(true)
-                            .on_input(|k| Message::ComputerUse(Msg::KeyInput(Secret(k))))
-                            .on_submit_maybe(save.clone())
-                            .size(12.5)
-                            .padding(8),
-                        self.cu_button(t(loc, if idle { "Save" } else { "Checking…" }), true, save),
-                        self.cu_button(t(loc, "Create a key"), false, Some(Message::ComputerUse(Msg::OpenUrl(KEY_URL)))),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                )
+                .push(self.key_input_row(Key::Live, "Gemini API key", Some(("Create a key", KEY_URL))))
                 .push(note(
                     t(loc, "Until you add a key, tasks run the normal way. The key is stored only on this computer.").to_string(),
                     pal.text_muted,
                 ));
         }
-        if let Some(e) = &self.computer_use.key_error {
+        if let Some(e) = &self.computer_use.live_key.error {
             col = col.push(note(e.clone(), pal.warning));
+        }
+        col.into()
+    }
+    /// 키를 넣는 칸과 저장 단추. `get`은 키를 얻는 곳을 여는 단추다.
+    pub(super) fn key_input_row(&self, key: Key, hint: &'static str, get: Option<(&'static str, &'static str)>) -> Element<'_, Message> {
+        let loc = self.locale;
+        let idle = !self.computer_use.busy;
+        let value = match key {
+            Key::Live => &self.computer_use.live_key.input.0,
+            Key::Chrome => &self.computer_use.chrome_key.input.0,
+        };
+        let save = (idle && !value.trim().is_empty()).then_some(Message::ComputerUse(Msg::SaveKey(key)));
+        let mut line = row![
+            text_input(t(loc, hint), value)
+                .secure(true)
+                .on_input(move |k| Message::ComputerUse(Msg::KeyInput(key, Secret(k))))
+                .on_submit_maybe(save.clone())
+                .size(12.5)
+                .padding(8),
+            self.cu_button(t(loc, if idle { "Save" } else { "Checking…" }), true, save),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        if let Some((label, url)) = get {
+            line = line.push(self.cu_button(t(loc, label), false, Some(Message::ComputerUse(Msg::OpenUrl(url)))));
+        }
+        line.into()
+    }
+    /// 크롬 조종의 열쇠와 준비물.
+    pub(super) fn view_chrome_key(&self) -> Element<'_, Message> {
+        let loc = self.locale;
+        let pal = &self.palette;
+        let st = self.cu();
+        let idle = !self.computer_use.busy;
+        let note = |s: &'static str, color: Color| {
+            text(t(loc, s)).size(11.5).color(color).wrapping(text::Wrapping::WordOrGlyph).width(Fill)
+        };
+        let mut col = column![].spacing(8);
+        let missing = match st.chrome_need.as_str() {
+            "extension" => Some(("Chrome does not have the Playwright Extension. Install it first", "Get the extension", EXTENSION_URL)),
+            "node" => Some(("Node.js is missing. Install it, then restart the daemon", "Open Node.js site", NODE_URL)),
+            _ => None,
+        };
+        if let Some((what, label, url)) = missing {
+            col = col.push(
+                row![
+                    note(what, pal.warning),
+                    self.cu_button(t(loc, label), false, Some(Message::ComputerUse(Msg::OpenUrl(url)))),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        }
+        if st.chrome_has_key {
+            col = col.push(
+                row![
+                    note("Chrome key saved", pal.text_primary),
+                    self.cu_button(
+                        t(loc, "Remove Chrome key"),
+                        false,
+                        idle.then_some(Message::ComputerUse(Msg::ClearKey(Key::Chrome))),
+                    ),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        } else if missing.is_none() {
+            col = col
+                .push(self.key_input_row(Key::Chrome, "Chrome key", None))
+                .push(note(
+                    "Click Playwright Extension in the Chrome toolbar to see the key, then copy it here as is. The key is stored only on this computer.",
+                    pal.text_muted,
+                ));
+        }
+        if let Some(e) = &self.computer_use.chrome_key.error {
+            col = col.push(text(e).size(11.5).color(pal.warning).wrapping(text::Wrapping::WordOrGlyph));
         }
         col.into()
     }

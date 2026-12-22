@@ -188,6 +188,10 @@ impl App {
                 self.personal_intelligence = prefs.personal_intelligence;
                 self.custom_instructions_draft = prefs.custom_instructions;
                 self.close_to_tray = prefs.close_to_tray;
+                self.start_in_task_mode = prefs.start_in_task_mode;
+                if !std::mem::replace(&mut self.start_mode_applied, true) {
+                    self.apply_start_mode();
+                }
                 self.subagent_folder_mode = prefs.subagent_folder_mode;
                 self.auto_approve_confirmations = prefs.auto_approve_confirmations;
                 self.auto_bind_subagents_to_pc = prefs.auto_bind_subagents_to_pc;

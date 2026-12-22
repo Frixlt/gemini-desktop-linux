@@ -2,6 +2,77 @@
 use super::*;
 
 #[test]
+fn 태스크_모드로_시작_설정은_켤_때와_새_채팅에만_적용된다() {
+    let prefs = |on: bool| {
+        Message::PreferencesLoaded(Ok(UIPreferences {
+            start_in_task_mode: on,
+            ..Default::default()
+        }))
+    };
+
+    // 꺼져 있으면 예전 그대로: 채팅으로 켜지고, 새 채팅은 쓰던 모드를 따른다.
+    let (mut app, _) = App::new(true);
+    let _ = app.update(prefs(false));
+    assert!(app.composer_mode == ComposerMode::Chat);
+    let _ = app.update(Message::SetComposerMode(ComposerMode::Task));
+    let _ = app.update(Message::NewChat);
+    assert!(app.composer_mode == ComposerMode::Task);
+
+    // 켜져 있으면 태스크로 켜진다. 기존 대화는 채팅으로 열고, 새 채팅은 다시 태스크다.
+    let (mut app, _) = App::new(true);
+    let _ = app.update(prefs(true));
+    assert!(app.composer_mode == ComposerMode::Task);
+    let _ = app.update(Message::SelectConversation("c_1".into(), "대화".into()));
+    assert!(app.composer_mode == ComposerMode::Chat);
+    let _ = app.update(Message::NewChat);
+    assert!(app.composer_mode == ComposerMode::Task);
+
+    // 직접 채팅으로 바꾼 뒤 데몬에 다시 붙어 설정을 또 읽어도 모드를 바꾸지 않는다.
+    let _ = app.update(Message::SetComposerMode(ComposerMode::Chat));
+    let _ = app.update(prefs(true));
+    assert!(app.composer_mode == ComposerMode::Chat);
+
+    // 설정이 늦게 도착했을 때 이미 연 대화는 건드리지 않는다.
+    let (mut app, _) = App::new(true);
+    let _ = app.update(Message::SelectConversation("c_1".into(), "대화".into()));
+    let _ = app.update(prefs(true));
+    assert!(app.composer_mode == ComposerMode::Chat);
+
+    // 설정 화면에서 켜면 비어 있는 새 채팅에는 바로 적용된다.
+    let (mut app, _) = App::new(true);
+    let _ = app.update(Message::ToggleStartInTaskMode);
+    assert!(app.start_in_task_mode && app.composer_mode == ComposerMode::Task);
+}
+
+#[test]
+fn 다른_화면에서_보내는_부탁은_태스크로_나가지_않는다() {
+    let sends: [fn(&mut App) -> Message; 5] = [
+        |app| {
+            app.image_prompt_draft = "고양이".into();
+            Message::GenerateImagePrompt
+        },
+        |app| {
+            app.video_prompt_draft = "바다".into();
+            Message::GenerateVideoPrompt
+        },
+        |app| {
+            app.import_memory_draft = "커피를 좋아함".into();
+            Message::SubmitImportMemory
+        },
+        |_| Message::StartFeaturePrompt(FEATURE_MODE_CANVAS, "표 만들기".into()),
+        |_| Message::StartBotPrompt("bot".into(), "안녕".into()),
+    ];
+    for (i, send) in sends.into_iter().enumerate() {
+        let (mut app, _) = App::new(true);
+        app.composer_mode = ComposerMode::Task;
+        let msg = send(&mut app);
+        let _ = app.update(msg);
+        assert!(!app.messages.is_empty(), "{i}: 보내지 않았다");
+        assert!(app.composer_mode == ComposerMode::Chat, "{i}: 태스크로 보냈다");
+    }
+}
+
+#[test]
 fn v153_디버그모달_비디오포맷_노트북소스_모델표시명_동작() {
     let (mut app, _) = App::new(true);
     let mut m = ChatMessage::model("응답".into(), String::new(), "Gemini 3".into());

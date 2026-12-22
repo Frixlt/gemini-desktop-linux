@@ -58,6 +58,7 @@ use super::*;
                 "personal_intelligence":true,
                 "custom_instructions":"Keep it concise",
                 "close_to_tray":false,
+                "start_in_task_mode":true,
                 "sidebar_width":320,
                 "unknown_future_opt":{"nested":true}
             }"#,
@@ -66,12 +67,14 @@ use super::*;
         assert_eq!(prefs.selected_model_id, "gemini-3-pro");
         assert_eq!(prefs.thinking_level, 4);
         assert!(!prefs.close_to_tray);
+        assert!(prefs.start_in_task_mode);
         assert_eq!(prefs.sidebar_width, 320);
 
         // 3) Backward-compatible defaults for older daemons missing fields
         let minimal: UIPreferences =
             serde_json::from_str("{}").expect("empty UIPreferences deserialization");
         assert!(minimal.close_to_tray);
+        assert!(!minimal.start_in_task_mode);
         assert_eq!(minimal.sidebar_width, 0);
 
         // 4) Gemini 1.153 new fields (model_display_name, memory_saved, segment_breaks, collapsed_browsers, imports)

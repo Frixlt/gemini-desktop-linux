@@ -166,12 +166,17 @@ if [[ -n "$go04_hits" ]]; then
   report_violation "GO-04" "Found hex=%x wire log without a GEMINI_DEBUG_WIRE guard within the preceding 6 lines." "${go04_hits%$'\n'}"
 fi
 
+# [GO-05] Disallow enabling PC-wide accessibility switch (slows down Chrome)
+if hits="$(search_lines 'toolkit-accessibility|force-renderer-accessibility|GNOME_ACCESSIBILITY|\bQT_ACCESSIBILITY *=|ACCESSIBILITY_ENABLED|ScreenReaderEnabled|"IsEnabled", *"b", *("true"|[^" ])' internal/ cmd/ ui/src/ --glob '!*_test.go')" && [[ -n "$hits" ]]; then
+  report_violation "GO-05" "Do not enable PC-wide accessibility switch — only TurnOff is allowed." "$hits"
+fi
+
 if [[ "$violations" -gt 0 ]]; then
   echo "Detected ${violations} perf-guard violation(s)." >&2
   exit 1
 fi
 
-echo "[OK] All 10 static performance regression guards passed"
+echo "[OK] All 11 static performance regression guards passed"
 
 if [[ "$RUN_FULL" -eq 1 ]]; then
   echo "[1/4] go vet ./..."

@@ -257,6 +257,13 @@ impl App {
         self.clear_canvas_caches();
     }
 
+    /// Prepare a fresh Chat-mode conversation for prompts triggered from non-chat pages
+    /// (Image, Video, Learning, Gem, Memory Import) so Task mode doesn't route them to a PC.
+    pub(crate) fn reset_for_page_prompt(&mut self, clear_bot: bool) {
+        self.reset_chat_state(clear_bot);
+        self.composer_mode = ComposerMode::Chat;
+    }
+
     pub(crate) fn reset_chat_state(&mut self, clear_bot: bool) {
         self.detach_active_stream_to_background();
         self.active_section = ActiveSection::Chat;
@@ -293,6 +300,17 @@ impl App {
         self.preserve_scroll_on_turns_load = false;
         self.error_banner = None;
         self.conv_load_seq = self.conv_load_seq.wrapping_add(1);
+    }
+
+    /// Switch an empty new chat to Task mode when `start_in_task_mode` is enabled.
+    pub(crate) fn apply_start_mode(&mut self) {
+        let blank = self.active_conv_id.is_none()
+            && !self.active_conv_is_monothread
+            && self.messages.is_empty();
+        if self.start_in_task_mode && blank && self.composer_mode != ComposerMode::Task {
+            self.composer_mode = ComposerMode::Task;
+            self.welcome_glow_cache.clear();
+        }
     }
 
     pub(crate) fn clear_canvas_caches(&mut self) {

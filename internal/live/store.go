@@ -18,6 +18,7 @@ import (
 )
 
 // 100만 토큰당 달러. gemini-live-1 유료 요금이며 2026-12-19 에 확인했다.
+// 계획 모드의 gemini-4-live 도 같은 값이다(2026-12-21 확인).
 // https://aistudio.google.com/docs/pricing#gemini-live-1
 const (
 	usdTextIn   = 0.75
@@ -73,6 +74,7 @@ type Store struct {
 	mu    sync.Mutex
 	key   string
 	usage monthUsage
+	warm  *warmConn // 작은 창이 열릴 때 미리 연 연결
 }
 
 const keyCheckURL = "https://generativelanguage.googleapis.com/v1beta/models/" + model
@@ -139,12 +141,13 @@ func (s *Store) SetKey(ctx context.Context, key string) error {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 		return explain(&statusError{code: resp.StatusCode, body: string(body)})
 	}
-	if err := writePrivate(s.keyPath(), []byte(key+"\n")); err != nil {
+	if err := config.WritePrivate(s.keyPath(), []byte(key+"\n")); err != nil {
 		return fmt.Errorf("API 키를 저장하지 못했습니다: %w", err)
 	}
 	s.mu.Lock()
 	s.key = key
 	s.mu.Unlock()
+	s.Cool() // 옛 키로 연 연결은 쓰지 않는다
 	return nil
 }
 
@@ -156,6 +159,7 @@ func (s *Store) ClearKey() error {
 	s.mu.Lock()
 	s.key = ""
 	s.mu.Unlock()
+	s.Cool()
 	return nil
 }
 
@@ -170,25 +174,9 @@ func (s *Store) record(u Usage) {
 	s.usage.Tokens.add(u)
 	raw, err := json.Marshal(s.usage)
 	if err == nil {
-		err = writePrivate(s.usagePath(), raw)
+		err = config.WritePrivate(s.usagePath(), raw)
 	}
 	if err != nil {
 		fmt.Printf("[live] 사용량 저장 실패: %v\n", err)
 	}
-}
-
-func writePrivate(path string, data []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".live-*") // 권한 0600
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	_, err = tmp.Write(data)
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
 }

@@ -189,6 +189,9 @@ pub struct UIPreferences {
     pub custom_instructions: String,
     #[serde(default = "default_close_to_tray")]
     pub close_to_tray: bool,
+    /// Open the app and new chats in Task mode.
+    #[serde(default)]
+    pub start_in_task_mode: bool,
     #[serde(default)]
     pub sidebar_width: u16,
     #[serde(default)]

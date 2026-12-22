@@ -364,6 +364,11 @@ impl Quick {
             self.say("Works faster with the real-time API. Needs an API key")
         };
         let mut lines = vec![Line::gap(4.0), self.switch("Fast mode (experimental)", usage, cu.fast_mode, Msg::Fast)];
+        if cu.fast_mode {
+            let note = self.say(cu.plan_note());
+            lines.push(Line::gap(8.0));
+            lines.push(self.switch("Plan mode (experimental)", note, cu.fast_plan, Msg::Plan));
+        }
         if !live.has_key {
             lines.push(Line::gap(8.0));
             let label = t(self.loc, "Add an API key in the app");

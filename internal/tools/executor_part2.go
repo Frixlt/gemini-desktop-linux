@@ -331,7 +331,9 @@ func (e *Executor) ExecuteCall(ctx context.Context, call CallRequest, skipPostSc
 		err         error
 	)
 	if actions, ok := computerActionsArgs(cleanName, call.Args); ok {
-		out, attachments, uiState, err = runComputerActions(ctx, actions, skipPostScreenshot, e.stepFor(call.SessionID), e.awaitFront)
+		out, attachments, uiState, err = runComputerActions(ctx, actions, skipPostScreenshot, e.stepFor(call.SessionID), e.awaitFront, nil)
+	} else if web, ok := webActionsArgs(cleanName, call.Args); ok {
+		out, err = e.runWebActions(ctx, call.SessionID, web)
 	} else if cleanName == "ui_control" || cua.IsGranularTool(cleanName) {
 		out, attachments, uiState, err = e.runComputerUse(ctx, call.SessionID, cleanName, call.Args, skipPostScreenshot)
 	} else {
@@ -398,8 +400,14 @@ func (e *Executor) dispatch(ctx context.Context, name string, args map[string]an
 		return r, nil, "", err
 	case "list_mcp":
 		list := e.mcpReg.ListServersJSON()
-		if servers, ok := list["mcp_servers"].([]map[string]any); ok && e.computerUse.Advertise() {
-			list["mcp_servers"] = append(servers, computerServerEntry())
+		if servers, ok := list["mcp_servers"].([]map[string]any); ok {
+			if e.computerUse.Advertise() {
+				servers = append(servers, computerServerEntry())
+			}
+			if e.computerUse.AdvertiseWeb() {
+				servers = append(servers, webServerEntry())
+			}
+			list["mcp_servers"] = servers
 		}
 		return list, nil, "", nil
 	case "execute_mcp":

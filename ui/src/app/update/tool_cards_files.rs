@@ -223,7 +223,7 @@ impl App {
                 }
                 self.import_memory_draft.clear();
                 self.settings_modal_open = false;
-                self.reset_chat_state(true);
+                self.reset_for_page_prompt(true);
                 let prompt = format!("Remember the following about me:\n\n{raw}");
                 self.dispatch_prompt(prompt, Vec::new())
             }

@@ -345,14 +345,13 @@ pub async fn patch_computer_use(patch: serde_json::Value) -> Result<Box<Computer
     let body = serde_json::to_vec(&patch).map_err(|e| e.to_string())?;
     request_json("PATCH", "/v1/computer-use", Some(&body)).await
 }
-/// Save the API key for fast mode. Empty string deletes it.
-pub async fn set_live_key(key: String) -> Result<Box<ComputerUseState>, String> {
-    pub(super) const PATH: &str = "/v1/computer-use/live-key";
+/// Save a computer-use key at `path` (live-key, chrome-key). Empty string deletes it.
+pub async fn set_computer_use_key(path: &'static str, key: String) -> Result<Box<ComputerUseState>, String> {
     if key.is_empty() {
-        return request_json("DELETE", PATH, None).await;
+        return request_json("DELETE", path, None).await;
     }
     let body = serde_json::to_vec(&serde_json::json!({ "key": key })).map_err(|e| e.to_string())?;
-    request_json("PUT", PATH, Some(&body)).await
+    request_json("PUT", path, Some(&body)).await
 }
 pub async fn list_computer_use_apps() -> Result<Vec<ComputerUseApp>, String> {
     #[derive(Deserialize)]

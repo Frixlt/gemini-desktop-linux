@@ -60,6 +60,7 @@ impl Quick {
             keys: Keys::default(),
             draft: Combo::default(),
             stop_choice: None,
+            warmed: false,
         };
         let first = if ask == Ask::Watch {
             Task::batch([load_prefs(), later(LINGER, Msg::Quit(0))])
@@ -186,7 +187,7 @@ impl Quick {
         self.held = true;
         let open = page.map_or_else(Task::none, |p| self.go(Some(p)));
         // 앱에서 바꾼 설정과 모델을 따라간다.
-        Task::batch([open, load_prefs(), load_models(None)])
+        Task::batch([open, load_prefs(), load_models(None), self.keep_warm()])
     }
     pub(super) fn dismiss(&mut self) -> Task<Msg> {
         self.open = false;
@@ -197,7 +198,18 @@ impl Quick {
         self.answer = None;
         self.input.clear();
         self.talk = Talk::default();
-        Task::none()
+        self.keep_warm()
+    }
+    /// 글을 치는 동안 빠른 모드 연결을 미리 열어 둔다. 보낼 때 연결 시간이 빠진다.
+    /// 열어 두기만 하면 요금이 들지 않는다. 데몬은 90초 안에 안 쓰면 스스로 닫는다.
+    pub(super) fn keep_warm(&mut self) -> Task<Msg> {
+        let typing = self.open && self.held && self.run.is_none() && self.cu().fast_ready();
+        if typing == self.warmed {
+            return Task::none();
+        }
+        self.warmed = typing;
+        // 옛 데몬은 이 말을 몰라 오류를 내지만, 미리 못 열 뿐이니 알리지 않는다.
+        Task::perform(ipc::control_computer_use(if typing { "warm" } else { "cool" }), |_| Msg::Focused)
     }
     pub(super) fn go(&mut self, page: Option<Page>) -> Task<Msg> {
         self.page = page;
@@ -318,6 +330,7 @@ impl Quick {
         let seq = self.seq;
         let (work, handle) = Task::run(ipc::stream_chat(body), move |ev| Msg::Stream(seq, ev)).abortable();
         self.run = Some(Run { handle, request, text: String::new(), fast });
+        self.warmed = false; // 미리 연 연결은 이 부탁이 가져간다
         self.finished = None;
         self.doing = None;
         self.answer = None;

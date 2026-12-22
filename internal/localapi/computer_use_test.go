@@ -15,7 +15,8 @@ func TestComputerUseSettingsAndControlAPI(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	cfg := &config.Config{DeviceID: "T"}
 	s := NewServer(cfg, nil, "")
-	s.SetRemoteController(&fakeRemoteController{guard: computeruse.NewGuard(cfg, nil)})
+	ctrl := &fakeRemoteController{guard: computeruse.NewGuard(cfg, nil)}
+	s.SetRemoteController(ctrl)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/computer-use", s.handleGetComputerUse)
 	mux.HandleFunc("PATCH /v1/computer-use", s.handlePatchComputerUse)
@@ -50,6 +51,11 @@ func TestComputerUseSettingsAndControlAPI(t *testing.T) {
 	call("POST", "/v1/computer-use/control", `{"action":"take"}`, 409)
 	call("POST", "/v1/computer-use/control", `{"action":"stop"}`, 200)
 	call("POST", "/v1/computer-use/control", `{"action":"nope"}`, 400)
+	call("POST", "/v1/computer-use/control", `{"action":"warm"}`, 200)
+	call("POST", "/v1/computer-use/control", `{"action":"cool"}`, 200)
+	if len(ctrl.warm) != 2 || !ctrl.warm[0] || ctrl.warm[1] {
+		t.Fatalf("작은 창이 열리고 닫힌 것을 데몬에 알려야 함: %v", ctrl.warm)
+	}
 }
 
 func TestFastComputerUseLooksLikeAChat(t *testing.T) {
@@ -69,5 +75,31 @@ func TestFastComputerUseLooksLikeAChat(t *testing.T) {
 	}
 	if got := ask("fail"); !strings.Contains(got, "event: error") || !strings.Contains(got, "out of credits") || strings.Contains(got, "event: done") {
 		t.Errorf("실패 이유를 알려야 함:\n%s", got)
+	}
+}
+
+func TestChromeKeyIsNeverReturned(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	cfg := &config.Config{DeviceID: "D"}
+	s := NewServer(cfg, nil, "")
+	ctrl := &fakeRemoteController{guard: computeruse.NewGuard(cfg, nil)}
+	s.SetRemoteController(ctrl)
+	mux := http.NewServeMux()
+	mux.HandleFunc("PUT /v1/computer-use/chrome-key", s.handleSetChromeKey)
+	mux.HandleFunc("DELETE /v1/computer-use/chrome-key", s.handleClearChromeKey)
+	call := func(method, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(method, "/v1/computer-use/chrome-key", strings.NewReader(body)))
+		return rec
+	}
+	const key = "secret-key-0123456789"
+	if rec := call("PUT", `{"key":"`+key+`"}`); rec.Code != http.StatusOK || ctrl.chromeKey != key || strings.Contains(rec.Body.String(), key) {
+		t.Fatalf("code=%d key=%q body=%s", rec.Code, ctrl.chromeKey, rec.Body)
+	}
+	if rec := call("PUT", `{"key":""}`); rec.Code != http.StatusBadRequest || ctrl.chromeKey != key {
+		t.Fatalf("빈 열쇠는 받지 않음: %d", rec.Code)
+	}
+	if rec := call("DELETE", ""); rec.Code != http.StatusOK || ctrl.chromeKey != "" {
+		t.Fatalf("지워지지 않음: %d %q", rec.Code, ctrl.chromeKey)
 	}
 }

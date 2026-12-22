@@ -82,6 +82,7 @@ type UIPreferences struct {
 	PersonalIntelligence bool   `json:"personal_intelligence"`
 	CustomInstructions   string `json:"custom_instructions,omitempty"`
 	CloseToTray          *bool  `json:"close_to_tray,omitempty"`
+	StartInTaskMode      bool   `json:"start_in_task_mode"`
 	SidebarWidth         int    `json:"sidebar_width,omitempty"` // 0 uses the UI default (284px)
 	// Quick bar model and thinking level for normal mode; falls back to main app selection when unset.
 	QuickModelID             string                  `json:"quick_model_id,omitempty"`
@@ -252,6 +253,9 @@ func (st *WorkspaceStore) PatchPreferences(patch map[string]any) (UIPreferences,
 	if v, ok := patch["close_to_tray"].(bool); ok {
 		b := v
 		st.prefs.CloseToTray = &b
+	}
+	if v, ok := patch["start_in_task_mode"].(bool); ok {
+		st.prefs.StartInTaskMode = v
 	}
 	if v, ok := patch["sidebar_width"].(float64); ok && !math.IsNaN(v) && !math.IsInf(v, 0) {
 		w := int(math.Round(v))

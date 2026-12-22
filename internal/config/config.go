@@ -100,6 +100,9 @@ type ComputerUseConfig struct {
 	AllowedApps  []ComputerUseApp `json:"allowed_apps,omitempty"`
 	BlockedApps  []ComputerUseApp `json:"blocked_apps,omitempty"`
 	FastMode     bool             `json:"fast_mode,omitempty"`
+	FastPlan     bool             `json:"fast_plan,omitempty"`
+	Chrome       bool             `json:"chrome,omitempty"`
+	A11yByUs     bool             `json:"a11y_by_us,omitempty"`
 }
 
 func (c ComputerUseConfig) clone() ComputerUseConfig {

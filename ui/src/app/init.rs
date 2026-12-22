@@ -284,6 +284,8 @@ impl App {
             usage_ring_cache: canvas::Cache::new(),
             main_window,
             close_to_tray: true,
+            start_in_task_mode: false,
+            start_mode_applied: false,
             subagent_folder_mode: false,
             auto_approve_confirmations: false,
             auto_bind_subagents_to_pc: false,

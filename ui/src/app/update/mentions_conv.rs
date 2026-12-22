@@ -420,6 +420,7 @@ impl App {
             Message::NewChat => {
                 self.model_menu_open = false;
                 self.reset_chat_state(true);
+                self.apply_start_mode();
                 Task::none()
             }
             Message::SelectSearchHit(conv_id, title, request_id) => {

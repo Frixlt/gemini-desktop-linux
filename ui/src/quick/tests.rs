@@ -113,6 +113,24 @@ fn 모델과_사고_수준은_고른_것_없으면_앱의_것() {
 }
 
 #[test]
+fn 빠른_모드면_치는_동안_연결을_미리_열어_둔다() {
+    let fast = json!({"enabled": true, "eligibility": "yes", "fast_mode": true, "live": {"has_key": true}});
+    let mut quick = summoned(fast.clone());
+    assert!(quick.warmed, "처음 뜰 때는 상태를 받자마자 열어야 한다");
+    let _ = quick.update(Msg::Call(Ask::Toggle));
+    assert!(!quick.warmed, "그냥 닫으면 연결도 닫아야 한다");
+    let _ = quick.update(Msg::Call(Ask::Toggle));
+    assert!(quick.warmed);
+    let _ = quick.update(Msg::Remote(status(ready())));
+    assert!(!quick.warmed, "빠른 모드를 끄면 닫아야 한다");
+    let _ = quick.update(Msg::Remote(status(fast)));
+    ask(&mut quick, "계산기로 12+34");
+    assert!(quick.run.as_ref().is_some_and(|r| r.fast) && !quick.warmed, "보낸 부탁이 미리 연 연결을 가져간다");
+
+    assert!(!summoned(ready()).warmed, "보통 모드에서는 열지 않는다");
+}
+
+#[test]
 fn 꺼져_있으면_켤지_먼저_묻는다() {
     let mut quick = summoned(json!({"enabled": false}));
     ask(&mut quick, "계산기");
@@ -229,6 +247,9 @@ fn 위험한_설정만_한_번_더_묻는다() {
     let _ = quick.update(Msg::Remote(status(used)));
     let _ = quick.update(Msg::Fast(true));
     assert_eq!(quick.confirm, None);
+    let _ = quick.update(Msg::Plan(true));
+    assert_eq!(quick.confirm, Some(Prompt::FastPlan), "실험 기능인 계획 모드는 늘 확인한다");
+    let _ = quick.update(Msg::Confirm(false));
     let _ = quick.update(Msg::AllowAll(true));
     assert_eq!(quick.confirm, Some(Prompt::AllowAll), "묻지 않기는 늘 확인한다");
     let _ = quick.update(Msg::Confirm(false));

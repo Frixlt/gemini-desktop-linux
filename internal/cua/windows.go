@@ -19,6 +19,9 @@ type Window struct {
 	X, Y    int
 	W, H    int
 	Focused bool
+	// PID와 Title은 단추 이름을 찾을 때 창을 가려내는 데 쓴다. 이 앱의 작은 창에는 없다.
+	PID   int
+	Title string
 }
 
 // Screen은 앱 허락을 판단하는 데 쓰는 화면 상태다.
@@ -53,6 +56,8 @@ type hyprMonitor struct {
 
 type hyprClient struct {
 	Class     string `json:"class"`
+	PID       int    `json:"pid"`
+	Title     string `json:"title"`
 	At        [2]int `json:"at"`
 	Size      [2]int `json:"size"`
 	Mapped    bool   `json:"mapped"`
@@ -221,7 +226,7 @@ func parseScreen(monOut, clientOut []byte) (*Screen, error) {
 		shown = append(shown, stacked{
 			win: Window{
 				Class: c.Class, X: c.At[0], Y: c.At[1], W: c.Size[0], H: c.Size[1],
-				Focused: c.FocusHistoryID == 0,
+				Focused: c.FocusHistoryID == 0, PID: c.PID, Title: c.Title,
 			},
 			layer: layer, order: c.FocusHistoryID,
 		})
@@ -251,11 +256,15 @@ func (s *Screen) FocusedClass() string {
 // ClassAt은 화면 좌표에 보이는 맨 위 창의 클래스다. 빈 바탕이면 빈 문자열이다.
 func (s *Screen) ClassAt(x, y int) string {
 	for _, w := range s.Windows {
-		if x >= w.X && x < w.X+w.W && y >= w.Y && y < w.Y+w.H {
+		if w.contains(x, y) {
 			return w.Class
 		}
 	}
 	return ""
+}
+
+func (w *Window) contains(x, y int) bool {
+	return x >= w.X && x < w.X+w.W && y >= w.Y && y < w.Y+w.H
 }
 
 // ClassAtNorm은 도구가 쓰는 0..999 좌표를 norm_to_abs(파이썬)와 같은 식으로 바꿔 창을 찾는다.

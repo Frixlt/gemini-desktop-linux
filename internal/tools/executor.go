@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"github.com/sam/gemini-remote-linux/internal/auth"
+	"github.com/sam/gemini-remote-linux/internal/chrome"
 	"github.com/sam/gemini-remote-linux/internal/computeruse"
 	"github.com/sam/gemini-remote-linux/internal/config"
 	"github.com/sam/gemini-remote-linux/internal/mcp"
@@ -144,6 +145,7 @@ type Executor struct {
 	httpClient       *http.Client
 	onFoldersChanged func()
 	computerUse      *computeruse.Guard
+	chrome           *chrome.Controller
 	tasks            *TaskRegistry
 	goals            *GoalsStore
 	diffs            *DiffTracker

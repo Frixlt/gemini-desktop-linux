@@ -33,6 +33,10 @@ pub(crate) enum Prompt {
     AllowAll,
     /// 실시간 API로 빠르게 처리하기.
     FastMode,
+    /// 빠른 모드에서 계획을 먼저 세우고 이름으로 누르기.
+    FastPlan,
+    /// 크롬 확장으로 웹 페이지를 읽고 누르기.
+    Chrome,
 }
 impl Prompt {
     /// 제목, 설명, 예, 아니요.
@@ -56,6 +60,18 @@ impl Prompt {
                 "Enable",
                 "No thanks",
             ],
+            Self::FastPlan => [
+                "Turn on plan mode (experimental)?",
+                "Gemini plans first, then finds buttons by name and presses them in one go, which is faster. In apps that don’t share their button names, such as Chrome, it switches to regular fast mode and carries on. Your PC settings are not changed.",
+                "Enable",
+                "No thanks",
+            ],
+            Self::Chrome => [
+                "Turn on Chrome control (experimental)?",
+                "Gemini opens a new tab in your Chrome and reads and clicks web pages. It can use sites you are signed in to without asking, and the page content is sent to Google. It does not touch tabs you already have open and never enters passwords or card numbers. You can stop it at any time.",
+                "Enable",
+                "No thanks",
+            ],
         }
     }
 
@@ -65,6 +81,8 @@ impl Prompt {
             Self::Enable { .. } => serde_json::json!({"enabled": true}),
             Self::AllowAll => serde_json::json!({"allow_all_apps": true}),
             Self::FastMode => serde_json::json!({"fast_mode": true}),
+            Self::FastPlan => serde_json::json!({"fast_plan": true}),
+            Self::Chrome => serde_json::json!({"chrome": true}),
         }
     }
 }
@@ -85,6 +103,22 @@ impl ComputerUseState {
         self.enabled && self.fast_mode && self.live.has_key
     }
 
+    /// 계획 모드 스위치 밑에 붙는 설명.
+    pub(crate) fn plan_note(&self) -> &'static str {
+        if self.fast_plan && self.plan_unready {
+            "Button names cannot be read on this PC, so it works like normal fast mode"
+        } else {
+            "Plans first, then presses buttons by name in one go, which is faster"
+        }
+    }
+
+    /// 누군가 PC의 접근성 기능을 켜 두면 크롬이 느려지는데 까닭을 알기 어렵다. 이 앱은 켜지 않고 알리기만 한다.
+    pub(crate) fn slow_pc_warning(&self) -> Option<&'static str> {
+        (self.enabled && self.a11y_on).then_some(
+            "Your PC’s accessibility features are on, which can slow down apps like Chrome. This app did not turn them on. If you don’t use a screen reader, turn them off in your PC settings",
+        )
+    }
+
     /// 이번 달 빠른 모드 사용량.
     pub(crate) fn live_usage(&self, loc: Locale) -> String {
         t(loc, "About ${usd} this month · {runs} runs (with a paid key)")
@@ -102,12 +136,36 @@ impl RemoteStatusSnapshot {
 }
 /// 로그에 찍혀도 내용이 보이지 않는 글(API 키).
 #[derive(Clone, Default)]
-pub(crate) struct Secret(String);
+pub(crate) struct Secret(pub(super) String);
 impl std::fmt::Debug for Secret {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("***")
     }
 }
+/// 설정에서 넣는 키 두 가지.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Key {
+    /// 빠른 모드의 Gemini API 키.
+    Live,
+    /// 크롬 확장이 묻지 않고 받아 주는 열쇠.
+    Chrome,
+}
+impl Key {
+    pub(super) fn path(self) -> &'static str {
+        match self {
+            Self::Live => "/v1/computer-use/live-key",
+            Self::Chrome => "/v1/computer-use/chrome-key",
+        }
+    }
+}
+/// 키를 넣는 칸 하나.
+#[derive(Debug, Default)]
+pub(crate) struct KeyField {
+    pub(crate) input: Secret,
+    pub(crate) error: Option<String>,
+}
+pub(super) const EXTENSION_URL: &str = "https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm";
+pub(super) const NODE_URL: &str = "https://nodejs.org/";
 pub(super) const KEY_URL: &str = "https://aistudio.google.com/apikey";
 pub(super) const CREDIT_URL: &str = "https://aistudio.google.com/billing";
 
@@ -126,8 +184,16 @@ pub(crate) struct UiState {
     pub(crate) picker_query: String,
     pub(crate) apps: Vec<ComputerUseApp>,
     pub(crate) busy: bool,
-    pub(crate) key_input: Secret,
-    pub(crate) key_error: Option<String>,
+    pub(crate) live_key: KeyField,
+    pub(crate) chrome_key: KeyField,
+}
+impl UiState {
+    pub(super) fn key_field(&mut self, key: Key) -> &mut KeyField {
+        match key {
+            Key::Live => &mut self.live_key,
+            Key::Chrome => &mut self.chrome_key,
+        }
+    }
 }
 #[derive(Debug, Clone)]
 pub(crate) enum Msg {
@@ -139,10 +205,12 @@ pub(crate) enum Msg {
     ToggleEnabled,
     ToggleAllowAll,
     ToggleFastMode,
-    KeyInput(Secret),
-    SaveKey,
-    ClearKey,
-    KeyDone(Result<Box<ComputerUseState>, String>),
+    ToggleFastPlan,
+    ToggleChrome,
+    KeyInput(Key, Secret),
+    SaveKey(Key),
+    ClearKey(Key),
+    KeyDone(Key, Result<Box<ComputerUseState>, String>),
     OpenUrl(&'static str),
     /// 어디서나 부르는 작은 창을 설정이 열린 채로 띄운다.
     OpenQuick,
@@ -178,6 +246,7 @@ pub(crate) fn action_label(tool: &str) -> Option<&'static str> {
         "take_screenshot" | "read_screen" | "read_som" => "Looking at the screen…",
         "wait" => "Waiting…",
         "computer_actions" => "Performing several actions…",
+        "web_actions" => "Working in Chrome…",
         _ => return None,
     })
 }

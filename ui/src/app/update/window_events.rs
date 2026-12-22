@@ -124,6 +124,23 @@ impl App {
                     Message::PreferencesSaved,
                 )
             }
+            Message::ToggleStartInTaskMode => {
+                self.start_in_task_mode = !self.start_in_task_mode;
+                self.apply_start_mode();
+                let enabled = self.start_in_task_mode;
+                self.show_toast(t(
+                    self.locale,
+                    if enabled {
+                        "New chats will start in Task mode"
+                    } else {
+                        "New chats will keep the last mode you used"
+                    },
+                ));
+                Task::perform(
+                    ipc::save_preferences(serde_json::json!({ "start_in_task_mode": enabled })),
+                    Message::PreferencesSaved,
+                )
+            }
             Message::ToggleSubagentFolderMode => {
                 self.subagent_folder_mode = !self.subagent_folder_mode;
                 let enabled = self.subagent_folder_mode;

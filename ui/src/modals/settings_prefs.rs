@@ -138,6 +138,35 @@ impl App {
             }
         });
 
+        let task_on = self.start_in_task_mode;
+        let task_btn = button(
+            text(if task_on { t(loc, "On") } else { t(loc, "Off") })
+                .size(12)
+                .font(font_medium())
+                .color(if task_on { accent } else { text_secondary }),
+        )
+        .on_press(Message::ToggleStartInTaskMode)
+        .padding([4, 12])
+        .style(move |_, status| {
+            let hovered = matches!(status, button::Status::Hovered);
+            button::Style {
+                background: Some(Background::Color(if task_on {
+                    accent_soft
+                } else if hovered {
+                    bg_hover
+                } else {
+                    bg_composer
+                })),
+                text_color: if task_on { accent } else { text_secondary },
+                border: Border {
+                    radius: 10.0.into(),
+                    width: 1.0,
+                    color: if task_on { accent } else { border_subtle },
+                },
+                ..button::Style::default()
+            }
+        });
+
         let folder_mode_on = self.subagent_folder_mode;
         let folder_mode_btn = button(
             text(if folder_mode_on {
@@ -313,6 +342,25 @@ impl App {
                     .spacing(2)
                     .width(Fill),
                     tray_btn,
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+                row![
+                    column![
+                        text(t(loc, "Start in Task mode"))
+                            .size(13)
+                            .font(font_medium())
+                            .color(text_strong),
+                        text(t(
+                            loc,
+                            "Open the app and new chats in Task mode.",
+                        ))
+                        .size(11.5)
+                        .color(text_muted),
+                    ]
+                    .spacing(2)
+                    .width(Fill),
+                    task_btn,
                 ]
                 .spacing(12)
                 .align_y(Alignment::Center),

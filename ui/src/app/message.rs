@@ -45,6 +45,7 @@ pub(crate) enum Message {
     WindowClosed(window::Id),
     TrayEventReceived(tray::TrayEvent),
     ToggleCloseToTray,
+    ToggleStartInTaskMode,
     ToggleSubagentFolderMode,
     ToggleAutoApproveConfirmations,
     ToggleAutoBindSubagentsToPC,

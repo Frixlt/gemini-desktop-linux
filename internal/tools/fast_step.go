@@ -2,11 +2,13 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"strings"
 	"time"
 
+	"github.com/sam/gemini-remote-linux/internal/chrome"
 	"github.com/sam/gemini-remote-linux/internal/computeruse"
 	"github.com/sam/gemini-remote-linux/internal/cua"
 )
@@ -44,12 +46,36 @@ func findNum(args map[string]any, keys []string) (string, float64, bool) {
 	return "", 0, false
 }
 
+// FrontNames는 앞 창에서 이름으로 누를 수 있는 것들이다. 이 작업이 허락받은 앱일 때만 읽는다(계획 모드).
+func (e *Executor) FrontNames(ctx context.Context, sessionID string) []string {
+	class, ok := e.computerUse.FrontApp(ctx, sessionID)
+	if !ok {
+		return nil
+	}
+	f := cua.NewFinder()
+	defer f.Close()
+	return f.Names(ctx, class)
+}
+
+// missedTarget은 묶음이 이름을 못 찾아 멈췄는지와, 그 앞에 한 동작 수다.
+func missedTarget(err error) (int, bool) {
+	var stop *batchStop
+	var miss *cua.TargetError
+	if errors.As(err, &stop) && errors.As(err, &miss) {
+		return stop.done, true
+	}
+	return 0, false
+}
+
 // FastStep은 빠른 모드의 도구 호출 하나를 실행하고 그 뒤의 화면을 돌려준다.
 // seen은 모델이 마지막으로 본 사진이다. 동작과 사진 모두 문지기의 허락을 거친다.
 func (e *Executor) FastStep(ctx context.Context, sessionID, name string, args map[string]any, seen *cua.Shot) (map[string]any, *cua.Shot, error) {
 	display := 0
 	out := map[string]any{}
 	switch name {
+	case chrome.Tool: // 뒤에 있는 탭이라 사진에 안 나온다. 페이지 글만 준다
+		out, err := e.runWebActions(ctx, sessionID, args)
+		return out, nil, err
 	case "take_screenshot":
 		if v, ok := args["display"].(float64); ok {
 			display = int(v)
@@ -74,13 +100,23 @@ func (e *Executor) FastStep(ctx context.Context, sessionID, name string, args ma
 		moved := make([]any, 0, len(list))
 		for _, raw := range list {
 			item, _ := raw.(map[string]any)
+			if strings.TrimSpace(strArg(item, "target")) != "" {
+				moved = append(moved, item) // 자리는 누르기 직전에 이름으로 찾는다
+				continue
+			}
 			action, err := toDesktop(item, seen)
 			if err != nil {
 				return nil, nil, err
 			}
 			moved = append(moved, action)
 		}
-		res, _, _, err := runComputerActions(ctx, map[string]any{"actions": moved}, true, e.stepFor(sessionID), e.awaitFront)
+		finder := cua.NewFinder()
+		defer finder.Close()
+		res, _, _, err := runComputerActions(ctx, map[string]any{"actions": moved}, true, e.stepFor(sessionID), e.awaitFront, finder.Find)
+		if done, ok := missedTarget(err); ok {
+			// 이름을 못 찾았다. 거기까지 한 화면을 보고 이어서 하도록 사진을 함께 준다.
+			res, err = map[string]any{"error": err.Error(), "completed": done}, nil
+		}
 		if err != nil {
 			return nil, nil, err
 		}

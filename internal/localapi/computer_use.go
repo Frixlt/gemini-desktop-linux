@@ -88,6 +88,8 @@ func (s *Server) handleComputerUseControl(w http.ResponseWriter, r *http.Request
 		guard.Stop()
 	case "dismiss":
 		guard.DismissStopped()
+	case "warm", "cool": // 작은 창이 열리고 닫힐 때. 빠른 모드 연결을 미리 열거나 닫는다
+		s.remoteCtrl.WarmFastComputerUse(req.Action == "warm")
 	default:
 		writeError(w, http.StatusBadRequest, fmt.Errorf("알 수 없는 동작입니다: %q", req.Action))
 		return
@@ -101,30 +103,47 @@ func (s *Server) handleComputerUseControl(w http.ResponseWriter, r *http.Request
 
 // handleSetLiveKey는 빠른 모드의 API 키를 저장한다. 키를 돌려주는 길은 없다.
 func (s *Server) handleSetLiveKey(w http.ResponseWriter, r *http.Request) {
+	if key, ok := readKey(w, r); ok {
+		s.changeKey(w, func() error { return s.remoteCtrl.SetLiveKey(r.Context(), key) })
+	}
+}
+
+func (s *Server) handleClearLiveKey(w http.ResponseWriter, r *http.Request) {
+	s.changeKey(w, func() error { return s.remoteCtrl.SetLiveKey(r.Context(), "") })
+}
+
+// handleSetChromeKey는 크롬 조종의 열쇠를 저장한다. 열쇠를 돌려주는 길은 없다.
+func (s *Server) handleSetChromeKey(w http.ResponseWriter, r *http.Request) {
+	if key, ok := readKey(w, r); ok {
+		s.changeKey(w, func() error { return s.remoteCtrl.SetChromeKey(key) })
+	}
+}
+
+func (s *Server) handleClearChromeKey(w http.ResponseWriter, r *http.Request) {
+	s.changeKey(w, func() error { return s.remoteCtrl.SetChromeKey("") })
+}
+
+func readKey(w http.ResponseWriter, r *http.Request) (string, bool) {
 	var req struct {
 		Key string `json:"key"`
 	}
 	if err := decodeJSONBody(w, r, &req); err != nil {
 		writeDecodeError(w, err)
-		return
+		return "", false
 	}
 	if req.Key == "" {
 		writeError(w, http.StatusBadRequest, fmt.Errorf("key 값이 필요합니다"))
-		return
+		return "", false
 	}
-	s.changeLiveKey(w, r, req.Key)
+	return req.Key, true
 }
 
-func (s *Server) handleClearLiveKey(w http.ResponseWriter, r *http.Request) {
-	s.changeLiveKey(w, r, "")
-}
-
-func (s *Server) changeLiveKey(w http.ResponseWriter, r *http.Request, key string) {
+func (s *Server) changeKey(w http.ResponseWriter, change func() error) {
 	guard := s.requireComputerUse(w)
 	if guard == nil {
 		return
 	}
-	if err := s.remoteCtrl.SetLiveKey(r.Context(), key); err != nil {
+	if err := change(); err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}

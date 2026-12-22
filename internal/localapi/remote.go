@@ -51,7 +51,9 @@ type RemoteController interface {
 	ComputerUse() *computeruse.Guard
 	UpdateComputerUse(ctx context.Context, patch computeruse.SettingsPatch) error
 	RunFastComputerUse(ctx context.Context, prompt string, onText func(all string) error) (string, error)
+	WarmFastComputerUse(on bool)
 	SetLiveKey(ctx context.Context, key string) error
+	SetChromeKey(key string) error
 }
 
 // SetRemoteController injects the daemon's remote controller into the local IPC server.

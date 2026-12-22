@@ -106,6 +106,7 @@ pub(crate) enum Msg {
     Open(Option<Page>),
     Back,
     Fast(bool),
+    Plan(bool),
     AllowAll(bool),
     Confirm(bool),
     Model(String),
@@ -187,6 +188,8 @@ pub(super) struct Quick {
     pub(super) draft: Combo,
     /// 멈추기 단축키도 걸지 사용자가 고른 것. 안 골랐으면 `stop_key`가 정한다.
     pub(super) stop_choice: Option<bool>,
+    /// 빠른 모드 연결을 미리 열라고 데몬에 알렸다. 부탁을 보내거나 창을 닫으면 끝난다.
+    pub(super) warmed: bool,
 }
 pub(super) fn later(after: Duration, message: Msg) -> Task<Msg> {
     // 타이머는 돌기 시작할 때 만든다.

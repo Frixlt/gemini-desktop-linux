@@ -238,15 +238,21 @@ func RunUIControlWithOptions(ctx context.Context, code string, captureScreenshot
 		case <-ctx.Done():
 		}
 	}
-	uiState := ""
+	var (
+		uiState string
+		reading sync.WaitGroup
+	)
 	if ctx.Err() == nil {
-		uiState = CollectUIState(ctx)
+		elements := readElements
+		if !captureScreenshot {
+			elements = nil
+		}
+		reading.Go(func() { uiState = collectUIState(ctx, elements) })
 	}
 	res := &ExecutionResult{
 		Stdout:   stdout.String(),
 		Stderr:   stderr.String(),
 		ExitCode: exitCode,
-		UIState:  uiState,
 	}
 
 	if captureScreenshot && ctx.Err() == nil {
@@ -257,12 +263,15 @@ func RunUIControlWithOptions(ctx context.Context, code string, captureScreenshot
 			res.ScreenshotJPEG, res.ScreenshotMime = shot, mime
 		}
 	}
-
+	reading.Wait()
+	res.UIState = uiState
 	return res, nil
 }
 
-// CollectUIState queries Hyprland window/active-window info and the AT-SPI2 accessibility tree in parallel.
-func CollectUIState(ctx context.Context) string {
+// CollectUIState queries Hyprland window/active-window info and clickable element names in parallel.
+func CollectUIState(ctx context.Context) string { return collectUIState(ctx, readElements) }
+
+func collectUIState(ctx context.Context, elements func(context.Context) ([]SOMElement, int)) string {
 	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 
@@ -272,7 +281,7 @@ func CollectUIState(ctx context.Context) string {
 		clientOut []byte
 		a11yTree  string
 	)
-	wg.Add(3)
+	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		if out, err := screenCommand(cctx, "hyprctl", "activewindow", "-j").Output(); err == nil {
@@ -285,10 +294,9 @@ func CollectUIState(ctx context.Context) string {
 			clientOut = out
 		}
 	}()
-	go func() {
-		defer wg.Done()
-		a11yTree = collectATSPITree(cctx)
-	}()
+	if elements != nil {
+		wg.Go(func() { a11yTree = describeElements(elements(cctx)) })
+	}
 	wg.Wait()
 
 	var sb strings.Builder
@@ -313,75 +321,9 @@ func CollectUIState(ctx context.Context) string {
 		}
 	}
 	if a11yTree != "" {
-		sb.WriteString("AccessibilityTree:\n")
 		sb.WriteString(a11yTree)
-		sb.WriteByte('\n')
 	}
 	return strings.TrimSpace(sb.String())
-}
-
-// collectATSPITree collects a summary of interactive UI elements for the focused app when pyatspi is available.
-func collectATSPITree(ctx context.Context) string {
-	actx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-	defer cancel()
-	const script = `import sys
-try:
-    import pyatspi
-except Exception:
-    sys.exit(0)
-try:
-    desktop = pyatspi.Registry.getDesktop(0)
-except Exception:
-    sys.exit(0)
-lines = []
-INTERACTIVE = {
-    "push button", "toggle button", "check box", "radio button",
-    "text", "entry", "password text", "menu item", "page tab",
-    "combo box", "link", "list item", "spin button", "slider"
-}
-def walk(acc, depth=0):
-    if len(lines) >= 40 or depth > 6 or acc is None:
-        return
-    try:
-        role = acc.getRoleName()
-        name = (acc.name or "").strip()
-    except Exception:
-        return
-    if role in INTERACTIVE and name:
-        rect = ""
-        try:
-            comp = acc.queryComponent()
-            ext = comp.getExtents(pyatspi.DESKTOP_COORDS)
-            if ext.width > 0 and ext.height > 0:
-                rect = f" rect=({ext.x},{ext.y},{ext.width},{ext.height})"
-        except Exception:
-            pass
-        lines.append(f"  - [{role}] {name[:60]!r}{rect}")
-    try:
-        n = min(acc.childCount, 40)
-        for i in range(n):
-            walk(acc.getChildAtIndex(i), depth + 1)
-    except Exception:
-        pass
-for app in desktop:
-    try:
-        for i in range(min(app.childCount, 8)):
-            win = app.getChildAtIndex(i)
-            st = win.getState()
-            if st.contains(pyatspi.STATE_ACTIVE):
-                walk(win, 0)
-                break
-    except Exception:
-        continue
-    if lines:
-        break
-print("\n".join(lines))
-`
-	out, err := screenCommand(actx, "python3", "-c", script).Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
 }
 
 // CaptureScreenshotBytes captures the current screen and returns JPEG (falling back to PNG) bytes and its MIME type.

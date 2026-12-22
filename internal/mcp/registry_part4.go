@@ -7,7 +7,27 @@ import (
 	"strings"
 )
 
+// CallOnce는 설정에 없는 내장 도우미의 도구를 부른다. 보낸 뒤 끊기면 다시 부르지 않는다.
+func (r *Registry) CallOnce(ctx context.Context, sc config.MCPServerConfig, toolName string, args map[string]any) (map[string]any, error) {
+	return r.stdioRPC(ctx, sc, "tools/call", map[string]any{"name": toolName, "arguments": args}, true)
+}
+
+// CloseStdio는 이 도우미가 켜져 있으면 끈다.
+func (r *Registry) CloseStdio(serverID string) {
+	r.stdioMu.Lock()
+	sess := r.stdioSessions[serverID]
+	delete(r.stdioSessions, serverID)
+	r.stdioMu.Unlock()
+	if sess != nil {
+		sess.close()
+	}
+}
+
 func (r *Registry) runStdioRPC(ctx context.Context, sc config.MCPServerConfig, method string, params map[string]any) (map[string]any, error) {
+	return r.stdioRPC(ctx, sc, method, params, false)
+}
+
+func (r *Registry) stdioRPC(ctx context.Context, sc config.MCPServerConfig, method string, params map[string]any, once bool) (map[string]any, error) {
 	serverKey := sc.ServerID
 	if serverKey == "" {
 		serverKey = sc.Command
@@ -23,11 +43,11 @@ func (r *Registry) runStdioRPC(ctx context.Context, sc config.MCPServerConfig, m
 		reqID := r.reqSeq.Add(1) + 10
 		res, rpcErr, err := sess.call(ctx, reqID, method, params)
 		if err != nil {
-			if ctx.Err() != nil {
-				return nil, err
-			}
 			sess.close()
 			r.evictStdioSession(serverKey, sess)
+			if ctx.Err() != nil || once {
+				return nil, err
+			}
 			lastErr = err
 			continue
 		}

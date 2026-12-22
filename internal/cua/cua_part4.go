@@ -236,7 +236,8 @@ def _check_browser_permission():
 # Launched apps outlive this script and the daemon:
 # - Close inherited stdio pipes so the tool call doesn't wait for the app to exit.
 # - Move into a separate user scope so restarting the daemon doesn't kill launched apps.
-_DETACHED = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+_DETACHED = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+    env=dict(os.environ, QT_LINUX_ACCESSIBILITY_ALWAYS_ON="1"))
 
 def _own_scope(cmd):
     if shutil.which("systemd-run"):

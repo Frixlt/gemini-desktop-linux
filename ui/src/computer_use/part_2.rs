@@ -19,13 +19,15 @@ impl App {
     pub(crate) fn runs_fast(&self, prompt: &str) -> bool {
         self.cu().fast_ready() && mentions_computer_use(prompt)
     }
-    pub(super) fn save_live_key(&mut self, key: String) -> Task<Message> {
+    pub(super) fn save_key(&mut self, key: Key, value: String) -> Task<Message> {
         if self.computer_use.busy {
             return Task::none();
         }
         self.computer_use.busy = true;
-        self.computer_use.key_error = None;
-        Task::perform(ipc::set_live_key(key), |r| Message::ComputerUse(Msg::KeyDone(r)))
+        self.computer_use.key_field(key).error = None;
+        Task::perform(ipc::set_computer_use_key(key.path(), value), move |r| {
+            Message::ComputerUse(Msg::KeyDone(key, r))
+        })
     }
     pub(super) fn patch_computer_use(&mut self, patch: serde_json::Value, then_send: bool) -> Task<Message> {
         if self.computer_use.busy {
@@ -114,23 +116,37 @@ impl App {
                 }
                 return self.patch_computer_use(serde_json::json!({"fast_mode": false}), false);
             }
-            Msg::KeyInput(key) => self.computer_use.key_input = key,
-            Msg::SaveKey => {
-                let key = self.computer_use.key_input.0.trim().to_string();
-                if key.is_empty() {
+            Msg::ToggleFastPlan => {
+                if !self.cu().fast_plan {
+                    self.computer_use.prompt = Some(Prompt::FastPlan);
                     return Task::none();
                 }
-                return self.save_live_key(key);
+                return self.patch_computer_use(serde_json::json!({"fast_plan": false}), false);
             }
-            Msg::ClearKey => return self.save_live_key(String::new()),
-            Msg::KeyDone(result) => {
+            Msg::ToggleChrome => {
+                if !self.cu().chrome {
+                    self.computer_use.prompt = Some(Prompt::Chrome);
+                    return Task::none();
+                }
+                return self.patch_computer_use(serde_json::json!({"chrome": false}), false);
+            }
+            Msg::KeyInput(key, value) => self.computer_use.key_field(key).input = value,
+            Msg::SaveKey(key) => {
+                let value = self.computer_use.key_field(key).input.0.trim().to_string();
+                if value.is_empty() {
+                    return Task::none();
+                }
+                return self.save_key(key, value);
+            }
+            Msg::ClearKey(key) => return self.save_key(key, String::new()),
+            Msg::KeyDone(key, result) => {
                 self.computer_use.busy = false;
                 match result {
                     Ok(state) => {
-                        self.computer_use.key_input = Secret::default();
+                        self.computer_use.key_field(key).input = Secret::default();
                         self.remote_status.computer_use = state;
                     }
-                    Err(e) => self.computer_use.key_error = Some(e),
+                    Err(e) => self.computer_use.key_field(key).error = Some(e),
                 }
             }
             Msg::OpenUrl(url) => {

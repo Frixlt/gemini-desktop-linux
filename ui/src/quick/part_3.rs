@@ -39,7 +39,9 @@ impl Quick {
                 self.status = snapshot;
                 self.doing = action_label(&self.status.current_tool).or(self.doing);
                 let state = std::mem::take(&mut self.status.computer_use);
-                self.new_state(state)
+                let seen = self.new_state(state);
+                // 처음 뜰 때는 상태를 받은 뒤에야 빠른 모드인지 안다.
+                Task::batch([seen, self.keep_warm()])
             }
             RemoteEvent::Tool(tool) => {
                 if matches!(tool.phase.as_str(), "started" | "start") {
@@ -85,7 +87,7 @@ impl Quick {
             Msg::Clicked(id) => {
                 let on_bar = self.surface.as_ref().is_some_and(|s| s.id == id && s.shape == Shape::Bar);
                 self.held |= on_bar && self.open;
-                Task::none()
+                self.keep_warm()
             }
             Msg::Escape(id) => {
                 if !self.surface.as_ref().is_some_and(|s| s.id == id && s.shape == Shape::Bar) {
@@ -185,6 +187,14 @@ impl Quick {
                     return Task::none();
                 }
                 self.patch(serde_json::json!({ "fast_mode": on }))
+            }
+            Msg::Plan(on) => {
+                // 실험 기능이라 켤 때마다 알리고 묻는다.
+                if on {
+                    self.confirm = Some(Prompt::FastPlan);
+                    return Task::none();
+                }
+                self.patch(serde_json::json!({ "fast_plan": false }))
             }
             Msg::AllowAll(on) => {
                 if on {

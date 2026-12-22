@@ -65,7 +65,29 @@ type State struct {
 	// FastMode는 이 앱에서 시킨 작업을 실시간 API로 처리할지다.
 	FastMode bool     `json:"fast_mode"`
 	Live     LiveInfo `json:"live"`
+	// FastPlan은 계획 모드(실험)다.
+	FastPlan bool `json:"fast_plan"`
+	// PlanUnready는 계획 모드를 켰지만 이 PC에 이름을 읽을 도우미가 없어 보통 빠른 모드로 한다는 뜻이다.
+	PlanUnready bool `json:"plan_unready,omitempty"`
+	// A11yOn은 누군가 PC의 접근성 스위치를 켜 두었다는 뜻이다. 크롬이 느려질 수 있어 화면에 알린다.
+	A11yOn bool `json:"a11y_on,omitempty"`
+	// Chrome은 크롬 조종(실험)이다. ChromeNeed는 켰는데 아직 더 필요한 것이다(key, node, extension).
+	Chrome       bool   `json:"chrome"`
+	ChromeHasKey bool   `json:"chrome_has_key"`
+	ChromeNeed   string `json:"chrome_need,omitempty"`
 }
+
+// ChromeInfo는 크롬 조종의 준비 상태다. 열쇠 값은 담지 않는다.
+type ChromeInfo interface {
+	HasKey() bool
+	Need() string
+}
+
+// WebTool은 크롬의 웹 페이지를 다루는 도구다. 화면이 아니라 자기가 연 탭만 만진다.
+const WebTool = "web_actions"
+
+// chromeClass는 크롬 창의 클래스다.
+const chromeClass = cua.ChromeClass
 
 // LiveInfo는 빠른 모드의 준비 상태와 이번 달 사용량이다. 금액은 공개 요금으로 어림한 값이다.
 type LiveInfo struct {
@@ -81,6 +103,8 @@ type SettingsPatch struct {
 	AllowedApps  *[]App `json:"allowed_apps"`
 	BlockedApps  *[]App `json:"blocked_apps"`
 	FastMode     *bool  `json:"fast_mode"`
+	FastPlan     *bool  `json:"fast_plan"`
+	Chrome       *bool  `json:"chrome"`
 }
 
 // 모델에게 그대로 전달되는 거절 이유다. 앞의 이름은 macOS 앱의 오류 코드와 같다.
@@ -97,6 +121,9 @@ var (
 	ErrUnknownApp   = errors.New("NO_TARGET_APP: no installed application has exactly that name")
 	ErrScriptScope  = errors.New("SECURITY_BLOCKED: scripts can reach any application, so they are not available here. Use the individual tools (click, type, open_app) instead")
 	ErrNoWindows    = errors.New("SECURITY_BLOCKED: this desktop does not report which application would receive the input, so computer use needs the \"Allow all apps\" setting")
+	ErrChromeOff    = errors.New("CHROME_DISABLED: controlling Chrome is turned off on this computer. Do not retry; tell the user to turn it on in Settings > Computer use")
+	ErrWebHanded    = errors.New("USER_TAKE_OVER_ACTIVE: the user took control and has now handed it back, so the page may have changed. Nothing was performed. Send {\"action\": \"read\"} first")
+	ErrWebCutShort  = errors.New("USER_TAKE_OVER_ACTIVE: the user took control while this was running and has now handed it back. Some actions may already have been done. Send {\"action\": \"read\"} and check before repeating anything")
 	ErrScreenUnread = errors.New("SECURITY_BLOCKED: the open windows could not be read just now, so this action was not performed. Try again in a moment")
 )
 
@@ -123,6 +150,8 @@ type Guard struct {
 	changed       chan struct{}
 	onChange      func()
 	liveInfo      func() LiveInfo
+	chrome        ChromeInfo
+	a11y          a11yState
 	seq           uint64
 	eligibility   Eligibility
 	session       string
@@ -180,20 +209,55 @@ func (g *Guard) SetLiveInfo(fn func() LiveInfo) {
 	g.mu.Unlock()
 }
 
+// SetChrome은 크롬 조종의 준비 상태를 알려 줄 쪽을 정한다.
+func (g *Guard) SetChrome(info ChromeInfo) {
+	g.mu.Lock()
+	g.chrome = info
+	g.mu.Unlock()
+}
+
+// chromeState는 크롬 조종의 준비 상태다. 파일을 보므로 잠그지 않고 부른다.
+func (g *Guard) chromeState(set config.ComputerUseConfig) (hasKey bool, need string) {
+	g.mu.Lock()
+	info := g.chrome
+	g.mu.Unlock()
+	if info == nil {
+		return false, ""
+	}
+	if set.Chrome {
+		need = info.Need()
+	}
+	return info.HasKey(), need
+}
+
+// AdvertiseWeb은 크롬 조종을 Gemini에게 알려도 되는지다. 켰고, 준비가 다 되었고, 크롬을 막지 않았을 때만 알린다.
+func (g *Guard) AdvertiseWeb() bool {
+	set := g.cfg.GetComputerUse()
+	if !set.Enabled || !set.Chrome {
+		return false
+	}
+	hasKey, need := g.chromeState(set)
+	return hasKey && need == "" && g.blockedError(g.appForClass(chromeClass)) == nil
+}
+
 // State는 현재 상태의 복사본이다.
 func (g *Guard) State() State {
 	if g == nil {
 		return State{AllowedApps: []App{}, BlockedApps: []App{}, Eligibility: EligibilityUnknown}
 	}
 	set := g.cfg.GetComputerUse()
+	a11yOn := set.Enabled && g.a11yOn()
+	chromeKey, chromeNeed := g.chromeState(set)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	st := State{
+		A11yOn: a11yOn, PlanUnready: set.FastPlan && !cua.NamesReady(),
 		Enabled: set.Enabled, AllowAllApps: set.AllowAllApps,
 		AllowedApps: append([]App{}, set.AllowedApps...), BlockedApps: append([]App{}, set.BlockedApps...),
 		Eligibility: g.eligibility, Active: g.session != "", SessionID: g.session,
 		Control: g.control, RequestKind: g.requestKind, StoppedReason: g.stoppedReason,
-		FastMode: set.FastMode,
+		FastMode: set.FastMode, FastPlan: set.FastPlan,
+		Chrome: set.Chrome, ChromeHasKey: chromeKey, ChromeNeed: chromeNeed,
 	}
 	if g.liveInfo != nil {
 		st.Live = g.liveInfo()
@@ -290,6 +354,12 @@ func (g *Guard) UpdateSettings(p SettingsPatch) error {
 		if p.FastMode != nil {
 			c.FastMode = *p.FastMode
 		}
+		if p.FastPlan != nil {
+			c.FastPlan = *p.FastPlan
+		}
+		if p.Chrome != nil {
+			c.Chrome = *p.Chrome
+		}
 		if p.AllowedApps != nil {
 			c.AllowedApps = cleanApps(*p.AllowedApps)
 			c.BlockedApps = without(c.BlockedApps, c.AllowedApps)
@@ -317,11 +387,15 @@ func (g *Guard) UpdateSettings(p SettingsPatch) error {
 				g.cancelRun()
 			}
 		}
+		if p.Chrome != nil && !*p.Chrome && g.cancelRun != nil {
+			g.cancelRun()
+		}
 		// 허락을 묻는 중에 "모든 앱 허용"을 고르면 그 질문도 허용으로 끝낸다.
 		if set.Enabled && set.AllowAllApps && g.pending != nil && g.answer == "" {
 			g.answer = AllowOnce
 		}
 	})
+	g.releaseA11y()
 	return nil
 }
 

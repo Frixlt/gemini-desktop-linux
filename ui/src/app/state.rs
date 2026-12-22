@@ -277,6 +277,8 @@ pub(crate) struct App {
     // Window lifecycle and system tray
     pub(crate) main_window: Option<window::Id>,
     pub(crate) close_to_tray: bool,
+    pub(crate) start_in_task_mode: bool,
+    pub(crate) start_mode_applied: bool,
     pub(crate) subagent_folder_mode: bool,
     pub(crate) auto_approve_confirmations: bool,
     pub(crate) auto_bind_subagents_to_pc: bool,

@@ -87,6 +87,20 @@ func (g *Guard) viewError(scr *cua.Screen) error {
 	return nil
 }
 
+// FrontApp은 앞 창의 클래스다. 그 앱을 이 작업이 쓰도록 허락받았고 화면을 보내도 될 때만 ok 다.
+func (g *Guard) FrontApp(ctx context.Context, sessionID string) (string, bool) {
+	scr, err := g.readScreen(ctx)
+	if err != nil || scr.Locked || g.viewError(scr) != nil {
+		return "", false
+	}
+	class := scr.FocusedClass()
+	app := g.appForClass(class)
+	if class == "" || g.blockedError(app) != nil || !g.allowed(sessionID, app) {
+		return "", false
+	}
+	return class, true
+}
+
 // ViewAllowed는 방금 끝난 동작 뒤의 화면을 보내도 되는지다.
 func (g *Guard) ViewAllowed(ctx context.Context) bool {
 	scr, err := g.readScreen(ctx)
@@ -193,6 +207,9 @@ func (g *Guard) Begin(ctx context.Context, sessionID, tool string, args map[stri
 	if !set.Enabled {
 		return nil, ErrDisabled
 	}
+	if tool == WebTool && !set.Chrome {
+		return nil, ErrChromeOff
+	}
 	if err := g.checkSession(sessionID); err != nil {
 		return nil, err
 	}
@@ -200,6 +217,9 @@ func (g *Guard) Begin(ctx context.Context, sessionID, tool string, args map[stri
 	waited, err := g.waitForControl(ctx, sessionID)
 	if err != nil {
 		return nil, err
+	}
+	if waited && tool == WebTool {
+		return nil, ErrWebHanded
 	}
 	if waited && !isViewTool(tool) && tool != "wait" {
 		return nil, ErrHandedBack
@@ -219,6 +239,10 @@ func (g *Guard) Begin(ctx context.Context, sessionID, tool string, args map[stri
 	case tool == "wait":
 	case scrErr != nil && !noWindowList:
 		return nil, ErrScreenUnread
+	case tool == WebTool:
+		if err := g.blockedError(g.appForClass(chromeClass)); err != nil {
+			return nil, err
+		}
 	case tool == "ui_control" && (!noWindowList || !set.AllowAllApps):
 		// 스크립트는 중간에 터미널이나 비밀번호 앱도 건드릴 수 있어 여기서 막을 방법이 없다.
 		return nil, ErrScriptScope

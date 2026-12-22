@@ -377,6 +377,17 @@ pub struct ComputerUseState {
     pub stopped_reason: String,
     pub fast_mode: bool,
     pub live: LiveInfo,
+    /// Plan mode (experimental).
+    pub fast_plan: bool,
+    /// Button names cannot be read on this PC, so plan mode falls back to normal fast mode.
+    pub plan_unready: bool,
+    /// System-wide accessibility is enabled, which may slow down Chrome.
+    pub a11y_on: bool,
+    /// Chrome control (experimental).
+    pub chrome: bool,
+    pub chrome_has_key: bool,
+    /// Missing prerequisite when Chrome control is enabled (key, node, extension).
+    pub chrome_need: String,
 }
 /// Fast mode readiness and estimated monthly usage.
 #[derive(Debug, Clone, Default, Deserialize)]

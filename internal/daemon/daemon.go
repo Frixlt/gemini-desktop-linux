@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"github.com/sam/gemini-remote-linux/internal/auth"
+	"github.com/sam/gemini-remote-linux/internal/chrome"
 	"github.com/sam/gemini-remote-linux/internal/config"
+	"github.com/sam/gemini-remote-linux/internal/cua"
 	"github.com/sam/gemini-remote-linux/internal/live"
 	"github.com/sam/gemini-remote-linux/internal/localapi"
 	"github.com/sam/gemini-remote-linux/internal/mcp"
@@ -38,6 +40,11 @@ func New(cfg *config.Config, authMgr *auth.Manager) *Daemon {
 		subscribers:    make(map[chan robin.ToolExecEvent]struct{}),
 	}
 	executor.ComputerUse().SetLiveInfo(d.live.Info)
+	d.chrome = executor.EnableChrome(mcpReg)
+	if set := cfg.GetComputerUse(); set.Enabled && set.Chrome && d.chrome.Need() == "" {
+		go d.chrome.Prepare()
+	}
+	executor.ComputerUse().SetA11y(cua.A11ySwitch{})
 	executor.ComputerUse().SetOnChange(d.computerUseChanged)
 	executor.SetOnFoldersChanged(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -64,6 +71,7 @@ type Daemon struct {
 	mcpReg        *mcp.Registry
 	robinCli      *robin.Client
 	live          *live.Store
+	chrome        *chrome.Controller
 	watcher       *punctual.Watcher
 	apiSrv        *localapi.Server
 	sessionRunner func(ctx context.Context, routingKey, routingToken string, hooks robin.SessionHooks) error

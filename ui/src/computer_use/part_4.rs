@@ -131,23 +131,65 @@ mod tests {
     }
 
     #[test]
+    pub(super) fn 계획_모드는_켤_때마다_묻고_느려질_수_있으면_알린다() {
+        let mut app = app(json!({"enabled": true, "fast_mode": true}));
+        let _ = app.update(Message::ComputerUse(Msg::ToggleFastPlan));
+        assert_eq!(app.computer_use.prompt, Some(Prompt::FastPlan), "실험 기능이라 먼저 묻는다");
+        assert!(!app.computer_use.busy, "확인 전에는 데몬에 보내면 안 됨");
+        assert_eq!(Prompt::FastPlan.patch(), json!({"fast_plan": true}));
+
+        let state = |v: serde_json::Value| -> ComputerUseState { serde_json::from_value(v).expect("상태") };
+        let on = state(json!({"enabled": true, "a11y_on": true}));
+        assert!(on.slow_pc_warning().is_some_and(|w| w.contains("slow down")), "빠른 모드가 꺼져 있어도 알린다");
+        let plan = state(json!({"enabled": true, "fast_mode": true, "fast_plan": true}));
+        assert_eq!(plan.slow_pc_warning(), None);
+        assert!(plan.plan_note().contains("in one go"));
+        assert!(state(json!({"fast_plan": true, "plan_unready": true})).plan_note().contains("normal fast mode"));
+    }
+
+    #[test]
     pub(super) fn 키는_로그에_보이지_않고_저장하면_칸이_빈다() {
         let mut app = app(json!({"enabled": true, "fast_mode": true}));
-        let msg = Msg::KeyInput(Secret("AQ.secret".into()));
+        let msg = Msg::KeyInput(Key::Live, Secret("AQ.secret".into()));
         assert!(!format!("{msg:?}").contains("secret"));
         let _ = app.update(Message::ComputerUse(msg));
         assert!(!format!("{:?}", app.computer_use).contains("secret"));
 
         // 틀린 키면 이유를 보이고 쓰던 글은 남긴다.
-        let _ = app.update(Message::ComputerUse(Msg::KeyDone(Err("틀림".into()))));
-        assert_eq!(app.computer_use.key_input.0, "AQ.secret");
-        assert_eq!(app.computer_use.key_error.as_deref(), Some("틀림"));
+        let _ = app.update(Message::ComputerUse(Msg::KeyDone(Key::Live, Err("틀림".into()))));
+        assert_eq!(app.computer_use.live_key.input.0, "AQ.secret");
+        assert_eq!(app.computer_use.live_key.error.as_deref(), Some("틀림"));
 
         let saved = serde_json::from_value(json!({"enabled": true, "live": {"has_key": true}})).unwrap();
-        let _ = app.update(Message::ComputerUse(Msg::SaveKey));
-        assert!(app.computer_use.busy && app.computer_use.key_error.is_none());
-        let _ = app.update(Message::ComputerUse(Msg::KeyDone(Ok(Box::new(saved)))));
-        assert!(app.computer_use.key_input.0.is_empty() && app.cu().live.has_key);
+        let _ = app.update(Message::ComputerUse(Msg::SaveKey(Key::Live)));
+        assert!(app.computer_use.busy && app.computer_use.live_key.error.is_none());
+        let _ = app.update(Message::ComputerUse(Msg::KeyDone(Key::Live, Ok(Box::new(saved)))));
+        assert!(app.computer_use.live_key.input.0.is_empty() && app.cu().live.has_key);
+    }
+
+    #[test]
+    pub(super) fn 크롬_조종은_묻고_켜고_열쇠는_따로_둔다() {
+        let mut app = app(json!({"enabled": true, "fast_mode": true}));
+        let _ = app.update(Message::ComputerUse(Msg::ToggleChrome));
+        assert_eq!(app.computer_use.prompt, Some(Prompt::Chrome), "로그인된 사이트를 쓰므로 먼저 묻는다");
+        assert!(!app.computer_use.busy, "확인 전에는 데몬에 보내면 안 됨");
+        assert_eq!(Prompt::Chrome.patch(), json!({"chrome": true}));
+
+        let msg = Msg::KeyInput(Key::Chrome, Secret("chrome-secret".into()));
+        assert!(!format!("{msg:?}").contains("secret"));
+        let _ = app.update(Message::ComputerUse(msg));
+        assert!(app.computer_use.live_key.input.0.is_empty(), "API 키 칸과 섞이면 안 됨");
+        assert!(!format!("{:?}", app.computer_use).contains("chrome-secret"));
+        let _ = app.update(Message::ComputerUse(Msg::KeyDone(Key::Chrome, Err("틀림".into()))));
+        assert_eq!(app.computer_use.chrome_key.error.as_deref(), Some("틀림"));
+        assert_eq!(app.computer_use.live_key.error, None);
+        assert_ne!(Key::Chrome.path(), Key::Live.path());
+
+        // 켜져 있으면 묻지 않고 바로 끈다.
+        app.remote_status.computer_use = serde_json::from_value(json!({"enabled": true, "chrome": true})).unwrap();
+        app.computer_use.prompt = None;
+        let _ = app.update(Message::ComputerUse(Msg::ToggleChrome));
+        assert!(app.computer_use.prompt.is_none() && app.computer_use.busy);
     }
 
     #[test]

@@ -252,7 +252,7 @@ impl App {
                 self.image_prompt_draft.clear();
                 self.image_aspect_open = false;
                 self.image_style_open = false;
-                self.reset_chat_state(true);
+                self.reset_for_page_prompt(true);
                 self.selected_feature_mode = FEATURE_MODE_IMAGE;
                 let style_label = t(self.locale, &self.image_style);
                 let full_prompt = match self.locale {
@@ -314,7 +314,7 @@ impl App {
                     return Task::none();
                 }
                 self.video_prompt_draft.clear();
-                self.reset_chat_state(true);
+                self.reset_for_page_prompt(true);
                 self.selected_feature_mode = FEATURE_MODE_VIDEO;
                 let dur_label = t(self.locale, &self.video_duration);
                 let is_gif = self.video_format == "gif";
@@ -382,7 +382,7 @@ impl App {
                 self.dispatch_prompt(full_prompt, Vec::new())
             }
             Message::StartBotPrompt(bot_id, prompt) => {
-                self.reset_chat_state(false);
+                self.reset_for_page_prompt(false);
                 self.active_bot_id = Some(bot_id);
                 self.dispatch_prompt(prompt, Vec::new())
             }
@@ -392,7 +392,7 @@ impl App {
                 Task::none()
             }
             Message::StartFeaturePrompt(fmode, prompt) => {
-                self.reset_chat_state(true);
+                self.reset_for_page_prompt(true);
                 self.selected_feature_mode = fmode;
                 self.dispatch_prompt(prompt, Vec::new())
             }
