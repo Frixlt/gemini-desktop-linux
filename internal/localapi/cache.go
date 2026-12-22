@@ -3,13 +3,14 @@ package localapi
 import (
 	"container/list"
 	"context"
+	"fmt"
 	"strconv"
 	"sync"
 	"time"
 )
 
-// singleflightGroup은 동일 키에 대한 동시 다발적 원격 호출을 1회로 병합한다.
-// 첫 요청의 컨텍스트 취소가 다른 대기자에게 전염되지 않도록 공용 실행은 분리된 타임아웃 컨텍스트에서 돌린다.
+// singleflightGroup coalesces concurrent remote calls for the same key into a single execution.
+// Shared execution runs under a detached timeout context so canceling the first caller does not cancel other waiters.
 type singleflightGroup[T any] struct {
 	mu    sync.Mutex
 	calls map[string]*sfCall[T]
@@ -44,6 +45,9 @@ func (g *singleflightGroup[T]) Do(ctx context.Context, key string, fn func(conte
 		runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
 		defer func() {
+			if r := recover(); r != nil {
+				c.err = fmt.Errorf("singleflight panic: %v", r)
+			}
 			g.mu.Lock()
 			delete(g.calls, key)
 			g.mu.Unlock()
@@ -61,8 +65,8 @@ func (g *singleflightGroup[T]) Do(ctx context.Context, key string, fn func(conte
 	}
 }
 
-// ttlCache는 단일 원격 조회 결과에 짧은 TTL과 singleflight 병합(취소 비전염)을 제공한다.
-// 세대 카운터(gen)로 Invalidate() 이후 구세대 in-flight 응답의 캐시 재오염을 차단한다.
+// ttlCache provides a short TTL and singleflight coalescing (without cancellation propagation) for a single remote lookup.
+// A generation counter (gen) prevents stale in-flight responses from repopulating the cache after Invalidate().
 type ttlCache[T any] struct {
 	mu       sync.Mutex
 	gen      uint64
@@ -117,7 +121,7 @@ type imageCacheEntry struct {
 	storedAt    time.Time
 }
 
-// imageCache는 프록시된 원격 이미지를 메모리 한도 내에서 보관하는 TTL 기반 LRU 캐시다.
+// imageCache is a TTL-based LRU cache that stores proxied remote images within a memory cap.
 type imageCache struct {
 	mu         sync.Mutex
 	maxBytes   int

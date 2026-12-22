@@ -1,6 +1,6 @@
 name: Claude Code Review
 
-# 소유자가 연 PR 만 자동 리뷰한다. (포크 PR 에는 GitHub 가 시크릿을 주지 않아 어차피 못 돈다)
+# Only auto-reviews PRs opened by the repository owner. (GitHub does not expose secrets to fork PRs anyway.)
 on:
   pull_request:
     types: [opened, synchronize, ready_for_review, reopened]
@@ -32,7 +32,7 @@ jobs:
           plugin_marketplaces: "https://github.com/anthropics/claude-plugins-official.git"
           plugins: "code-review@claude-plugins-official"
           prompt: "/code-review:code-review --comment ${{ github.repository }}/pull/${{ github.event.pull_request.number }}"
-          # 리뷰는 Sonnet + medium 으로 구독 한도를 아낀다. 더 깊게 보려면 opus / high.
+          # Reviews use Sonnet + medium to conserve subscription quota. Use opus / high for deeper reviews.
           claude_args: |
             --model sonnet
             --effort medium

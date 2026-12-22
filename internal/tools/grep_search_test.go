@@ -16,7 +16,7 @@ import (
 func TestGrepSearchRGAndGoFallbackParity(t *testing.T) {
 	ws := t.TempDir()
 
-	// 일반 소스 파일
+	// Regular source file
 	mustWrite := func(rel string, data []byte) {
 		t.Helper()
 		full := filepath.Join(ws, rel)
@@ -31,16 +31,16 @@ func TestGrepSearchRGAndGoFallbackParity(t *testing.T) {
 	mustWrite("src/app.go", []byte("package main\n// NeedleToken here\nconst flag = \"--dash-query\"\nvar x = \"foo123\"\nvar y = \"alpha[0\"\n"))
 	mustWrite("src/upper.txt", []byte("ALPHA[0 matched\n"))
 
-	// 빌드 산출물 디렉터리는 스킵되어야 함
+	// Build artifact directory should be skipped
 	mustWrite("target/debug/out.txt", []byte("NeedleToken inside rust target\n"))
 	mustWrite("build/out.txt", []byte("NeedleToken inside gradle build\n"))
 	mustWrite("dist/bundle.js", []byte("NeedleToken inside dist\n"))
 	mustWrite(".venv/lib.py", []byte("NeedleToken inside venv\n"))
 
-	// 바이너리 파일(NUL 바이트 조기 판별)은 두 경로 모두 스킵되어야 함
+	// Binary files (early NUL byte detection) should be skipped by both paths
 	binWithNul := append([]byte("header\x00"), bytes.Repeat([]byte("NeedleToken\n"), 2000)...)
 	mustWrite("src/binary_no_ext", binWithNul)
-	// 확장자 기반 사전 스킵은 Go 폴백 전용 최적화로 검증
+	// Extension-based pre-skipping is verified as a Go fallback optimization
 	mustWrite("src/fake.rlib", []byte("ExtSkipOnlyToken inside rlib\n"))
 
 	ex := NewExecutor(&config.Config{ConnectedFolders: []string{ws}}, nil, nil, nil)
@@ -63,7 +63,7 @@ func TestGrepSearchRGAndGoFallbackParity(t *testing.T) {
 			limits := defaultGrepLimits()
 			limits.disableRG = mode.disableRG
 
-			// 1) 빌드 디렉터리 및 바이너리 제외 확인
+			// 1) Verify build directories and binary files are excluded
 			res, err := ex.toolGrepSearchWithLimits(context.Background(), map[string]any{
 				"path":  ws,
 				"query": "NeedleToken",
@@ -82,7 +82,7 @@ func TestGrepSearchRGAndGoFallbackParity(t *testing.T) {
 				t.Fatalf("unexpected line_number: %+v", matches[0])
 			}
 
-			// 2) 대시(-)로 시작하는 쿼리 안전 처리
+			// 2) Safely handle queries starting with a dash (-)
 			dashRes, err := ex.toolGrepSearchWithLimits(context.Background(), map[string]any{
 				"path":  ws,
 				"query": "--dash-query",
@@ -94,7 +94,7 @@ func TestGrepSearchRGAndGoFallbackParity(t *testing.T) {
 				t.Fatalf("expected 1 match for --dash-query, got %+v", m)
 			}
 
-			// 3) 정규식 검색
+			// 3) Regular expression search
 			reRes, err := ex.toolGrepSearchWithLimits(context.Background(), map[string]any{
 				"path":     ws,
 				"query":    "foo[0-9]+",
@@ -107,7 +107,7 @@ func TestGrepSearchRGAndGoFallbackParity(t *testing.T) {
 				t.Fatalf("expected 1 regex match, got %+v", m)
 			}
 
-			// 4) 잘못된 정규식 폴백 + case_insensitive 유지
+			// 4) Invalid regex fallback while preserving case_insensitive
 			fbRes, err := ex.toolGrepSearchWithLimits(context.Background(), map[string]any{
 				"path":             ws,
 				"query":            "ALPHA[0",
@@ -121,7 +121,7 @@ func TestGrepSearchRGAndGoFallbackParity(t *testing.T) {
 				t.Fatalf("expected 2 matches on invalid regex fallback, got %d: %+v", len(m), m)
 			}
 
-			// 5) Go 폴백에서는 바이너리 확장자(.rlib)를 open 전 사전 스킵
+			// 5) Go fallback pre-skips binary extensions (.rlib) before opening
 			if mode.disableRG {
 				extRes, err := ex.toolGrepSearchWithLimits(context.Background(), map[string]any{
 					"path":  ws,
@@ -150,22 +150,22 @@ func TestGrepSearchContextCancelAndLimits(t *testing.T) {
 
 	ex := NewExecutor(&config.Config{ConnectedFolders: []string{ws}}, nil, nil, nil)
 
-	// 1) 이미 취소된 context는 에러 반환
+	// 1) Already-canceled context returns an error
 	canceledCtx, cancel := context.WithCancel(context.Background())
 	cancel()
 	limits := defaultGrepLimits()
 	limits.disableRG = true
 	if _, err := ex.toolGrepSearchWithLimits(canceledCtx, map[string]any{"path": ws, "query": "MATCH_LINE"}, limits); err == nil {
-		t.Fatalf("취소된 컨텍스트는 오류를 반환해야 함")
+		t.Fatalf("canceled context should return an error")
 	}
 
-	// 2) maxMatches 상한에서 조기 종료 및 truncated=true
+	// 2) Early stop and truncated=true at maxMatches limit
 	limits = defaultGrepLimits()
 	limits.disableRG = true
 	limits.maxMatches = 5
 	res, err := ex.toolGrepSearchWithLimits(context.Background(), map[string]any{"path": ws, "query": "MATCH_LINE"}, limits)
 	if err != nil {
-		t.Fatalf("maxMatches 테스트 실패: %v", err)
+		t.Fatalf("maxMatches test failed: %v", err)
 	}
 	if m, _ := res["matches"].([]map[string]any); len(m) != 5 {
 		t.Fatalf("expected 5 matches, got %d", len(m))
@@ -174,40 +174,40 @@ func TestGrepSearchContextCancelAndLimits(t *testing.T) {
 		t.Fatalf("expected truncated=true when maxMatches hit")
 	}
 
-	// 3) maxFiles 상한에서 조기 종료 및 truncated=true
+	// 3) Early stop and truncated=true at maxFiles limit
 	limits = defaultGrepLimits()
 	limits.disableRG = true
 	limits.maxFiles = 2
 	res, err = ex.toolGrepSearchWithLimits(context.Background(), map[string]any{"path": ws, "query": "NO_SUCH_TOKEN"}, limits)
 	if err != nil {
-		t.Fatalf("maxFiles 테스트 실패: %v", err)
+		t.Fatalf("maxFiles test failed: %v", err)
 	}
 	if trunc, _ := res["truncated"].(bool); !trunc {
 		t.Fatalf("expected truncated=true when maxFiles hit")
 	}
 
-	// 4) maxBytes 상한에서 조기 종료 및 truncated=true
+	// 4) Early stop and truncated=true at maxBytes limit
 	limits = defaultGrepLimits()
 	limits.disableRG = true
 	limits.maxBytes = 100
 	res, err = ex.toolGrepSearchWithLimits(context.Background(), map[string]any{"path": ws, "query": "NO_SUCH_TOKEN"}, limits)
 	if err != nil {
-		t.Fatalf("maxBytes 테스트 실패: %v", err)
+		t.Fatalf("maxBytes test failed: %v", err)
 	}
 	if trunc, _ := res["truncated"].(bool); !trunc {
 		t.Fatalf("expected truncated=true when maxBytes hit")
 	}
 
-	// 5) 내부 타임아웃 발생 시 에러 대신 부분 결과 + truncated/timed_out 반환
+	// 5) On internal timeout, return partial results with truncated/timed_out instead of an error
 	limits = defaultGrepLimits()
 	limits.disableRG = true
 	limits.timeout = time.Nanosecond
 	time.Sleep(time.Millisecond)
 	res, err = ex.toolGrepSearchWithLimits(context.Background(), map[string]any{"path": ws, "query": "MATCH_LINE"}, limits)
 	if err != nil {
-		t.Fatalf("내부 타임아웃은 부분 결과를 반환해야 함: %v", err)
+		t.Fatalf("internal timeout should return partial results: %v", err)
 	}
 	if trunc, _ := res["truncated"].(bool); !trunc {
-		t.Fatalf("내부 타임아웃 시 truncated=true여야 함: %+v", res)
+		t.Fatalf("internal timeout should set truncated=true: %+v", res)
 	}
 }

@@ -80,7 +80,7 @@ func EncodeGetTermsOfServiceVersionRequest(languageCode string, metadata []byte)
 func DecodeGetTermsOfServiceVersionResponse(data []byte) (*TermsOfServiceVersionResult, error) {
 	fields, err := ParseFields(data)
 	if err != nil {
-		return nil, fmt.Errorf("GetTermsOfServiceVersionResponse 파싱 실패: %w", err)
+		return nil, fmt.Errorf("failed to parse GetTermsOfServiceVersionResponse: %w", err)
 	}
 	res := &TermsOfServiceVersionResult{}
 	for _, f := range fields {

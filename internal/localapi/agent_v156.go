@@ -11,7 +11,7 @@ import (
 	"github.com/sam/gemini-remote-linux/internal/proto"
 )
 
-// handleGetAgentMonothread는 Gemini 1.156 에이전트 연속 대화(Monothread)를 조회한다.
+// handleGetAgentMonothread retrieves the Gemini 1.156 continuous agent conversation (Monothread).
 func (s *Server) handleGetAgentMonothread(w http.ResponseWriter, r *http.Request) {
 	if !s.requireRobinClient(w) {
 		return
@@ -40,15 +40,21 @@ func (s *Server) handleGetAgentMonothread(w http.ResponseWriter, r *http.Request
 	}
 	if s.remoteCtrl != nil && res.ConversationID != "" {
 		for i := range res.Turns {
-			if len(res.Turns[i].ToolActivities) > 0 {
-				s.remoteCtrl.AnnotateToolActivities(res.ConversationID, res.Turns[i].ToolActivities)
+			if len(res.Turns[i].ToolActivities) == 0 {
+				continue
+			}
+			s.remoteCtrl.AnnotateToolActivities(res.ConversationID, res.Turns[i].ToolActivities)
+			if res.Turns[i].CompletenessState == proto.CompletenessPartial {
+				for j := range res.Turns[i].ToolActivities {
+					res.Turns[i].ToolActivities[j].PolicyBlocked = false
+				}
 			}
 		}
 	}
 	writeJSON(w, http.StatusOK, res)
 }
 
-// handleListAgentTasks는 Gemini 1.156 백그라운드 에이전트 태스크(VegaTask) 목록을 조회한다.
+// handleListAgentTasks lists Gemini 1.156 background agent tasks (VegaTask).
 func (s *Server) handleListAgentTasks(w http.ResponseWriter, r *http.Request) {
 	if !s.requireRobinClient(w) {
 		return
@@ -85,7 +91,7 @@ func (s *Server) handleListAgentTasks(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
-// handleListAgentRuns는 Gemini 1.156 에이전트 실행(VegaTaskRun) 목록과 상태를 조회한다.
+// handleListAgentRuns lists Gemini 1.156 agent runs (VegaTaskRun) and their statuses.
 func (s *Server) handleListAgentRuns(w http.ResponseWriter, r *http.Request) {
 	if !s.requireRobinClient(w) {
 		return
@@ -123,14 +129,14 @@ func (s *Server) handleListAgentRuns(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
-// handleGetAgentRun은 특정 에이전트 실행의 상세 Trajectory를 조회한다.
+// handleGetAgentRun retrieves the detailed trajectory for a specific agent run.
 func (s *Server) handleGetAgentRun(w http.ResponseWriter, r *http.Request) {
 	if !s.requireRobinClient(w) {
 		return
 	}
 	runID := strings.TrimSpace(r.PathValue("id"))
 	if runID == "" {
-		writeError(w, http.StatusBadRequest, errors.New("run_id가 필요합니다"))
+		writeError(w, http.StatusBadRequest, errors.New("run_id is required"))
 		return
 	}
 	run, err := s.robinCli.GetVegaTaskRun(r.Context(), runID)
@@ -141,7 +147,7 @@ func (s *Server) handleGetAgentRun(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"run": run})
 }
 
-// handleApplyAgentTaskAction은 에이전트 태스크/실행에 제어 액션을 적용하고 캐시를 무효화한다.
+// handleApplyAgentTaskAction applies a control action to an agent task/run and invalidates the cache.
 func (s *Server) handleApplyAgentTaskAction(w http.ResponseWriter, r *http.Request) {
 	if !s.requireRobinClient(w) {
 		return
@@ -152,11 +158,11 @@ func (s *Server) handleApplyAgentTaskAction(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if strings.TrimSpace(params.Action) == "" {
-		writeError(w, http.StatusBadRequest, errors.New("action이 필요합니다"))
+		writeError(w, http.StatusBadRequest, errors.New("action is required"))
 		return
 	}
 	if strings.TrimSpace(params.TaskID) == "" && strings.TrimSpace(params.RunID) == "" {
-		writeError(w, http.StatusBadRequest, errors.New("task_id 또는 run_id가 필요합니다"))
+		writeError(w, http.StatusBadRequest, errors.New("task_id or run_id is required"))
 		return
 	}
 	res, err := s.robinCli.ApplyVegaTaskAction(r.Context(), params)

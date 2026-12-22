@@ -18,7 +18,7 @@ except json.JSONDecodeError:
     print("{}")
     sys.exit(0)
 
-# 정상 종료(NO_TOOL_CALL)이고 Stop 재진입 루프가 아닐 때만 고속 정적 성능 가드 실행
+# Run the fast static perf guard only on clean stop (NO_TOOL_CALL) and outside a continuation loop
 if data.get("terminationReason") != "NO_TOOL_CALL" or data.get("continuationActive"):
     print("{}")
     sys.exit(0)
@@ -39,8 +39,8 @@ print(
         {
             "decision": "continue",
             "reason": (
-                "프로젝트 성능 가드(scripts/perf-guard.sh) 위반이 감지되었습니다. "
-                "AGENTS.md 불변조건에 맞게 수정한 뒤 다시 완료하세요:\n" + msg
+                "Project perf-guard (scripts/perf-guard.sh) violations were detected. "
+                "Fix them to match AGENTS.md invariants before finishing:\n" + msg
             ),
         },
         ensure_ascii=False,

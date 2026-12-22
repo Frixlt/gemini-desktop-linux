@@ -20,11 +20,11 @@ struct PortalChooserConfig<'a> {
 async fn open_portal_file_chooser(cfg: PortalChooserConfig<'_>) -> Result<Vec<PathBuf>, String> {
     let conn = Connection::session()
         .await
-        .map_err(|e| format!("세션 D-Bus 연결 실패: {e}"))?;
+        .map_err(|e| format!("Failed to connect to session D-Bus: {e}"))?;
 
     let unique = conn
         .unique_name()
-        .ok_or_else(|| "D-Bus 고유 이름을 가져올 수 없습니다".to_string())?
+        .ok_or_else(|| "Failed to retrieve unique D-Bus name".to_string())?
         .as_str()
         .trim_start_matches(':')
         .replace('.', "_");
@@ -33,7 +33,7 @@ async fn open_portal_file_chooser(cfg: PortalChooserConfig<'_>) -> Result<Vec<Pa
     let token = format!("{}_{}_{seq}", cfg.token_prefix, std::process::id());
     let req_path = format!("/org/freedesktop/portal/desktop/request/{unique}/{token}");
     let obj_path = ObjectPath::try_from(req_path.as_str())
-        .map_err(|e| format!("요청 객체 경로 생성 실패: {e}"))?;
+        .map_err(|e| format!("Failed to create request object path: {e}"))?;
 
     let req_proxy = Proxy::new(
         &conn,
@@ -42,12 +42,12 @@ async fn open_portal_file_chooser(cfg: PortalChooserConfig<'_>) -> Result<Vec<Pa
         "org.freedesktop.portal.Request",
     )
     .await
-    .map_err(|e| format!("Portal Request 프록시 생성 실패: {e}"))?;
+    .map_err(|e| format!("Failed to create Portal Request proxy: {e}"))?;
 
     let mut response_stream = req_proxy
         .receive_signal("Response")
         .await
-        .map_err(|e| format!("Portal Response 시그널 구독 실패: {e}"))?;
+        .map_err(|e| format!("Failed to subscribe to Portal Response signal: {e}"))?;
 
     let chooser = Proxy::new(
         &conn,
@@ -56,7 +56,7 @@ async fn open_portal_file_chooser(cfg: PortalChooserConfig<'_>) -> Result<Vec<Pa
         "org.freedesktop.portal.FileChooser",
     )
     .await
-    .map_err(|e| format!("FileChooser 프록시 생성 실패: {e}"))?;
+    .map_err(|e| format!("Failed to create FileChooser proxy: {e}"))?;
 
     let mut options: HashMap<&str, Value<'_>> = HashMap::new();
     options.insert("handle_token", Value::from(token.as_str()));
@@ -69,7 +69,7 @@ async fn open_portal_file_chooser(cfg: PortalChooserConfig<'_>) -> Result<Vec<Pa
     let _handle: zbus::zvariant::OwnedObjectPath = chooser
         .call("OpenFile", &("", cfg.title, options))
         .await
-        .map_err(|e| format!("{} 호출 실패: {e}", cfg.kind_label))?;
+        .map_err(|e| format!("Failed to call {}: {e}", cfg.kind_label))?;
 
     let Some(signal) = response_stream.next().await else {
         return Ok(Vec::new());
@@ -78,11 +78,14 @@ async fn open_portal_file_chooser(cfg: PortalChooserConfig<'_>) -> Result<Vec<Pa
     let (code, results): (u32, HashMap<String, OwnedValue>) = signal
         .body()
         .deserialize()
-        .map_err(|e| format!("{} 응답 파싱 실패: {e}", cfg.kind_label))?;
+        .map_err(|e| format!("Failed to parse {} response: {e}", cfg.kind_label))?;
 
-    if code != 0 {
-        // 사용자가 취소한 경우 빈 목록 반환
+    if code == 1 {
+        // Return an empty list if the user canceled
         return Ok(Vec::new());
+    }
+    if code != 0 {
+        return Err(format!("file picker failed (portal code {code})"));
     }
 
     let mut paths = Vec::new();
@@ -105,34 +108,139 @@ async fn open_portal_file_chooser(cfg: PortalChooserConfig<'_>) -> Result<Vec<Pa
     Ok(paths)
 }
 
-/// XDG Desktop Portal(`org.freedesktop.portal.FileChooser`)을 통해 네이티브 파일 선택기를 연다.
+async fn pick_files_cli_fallback(title: &str) -> Result<Vec<PathBuf>, String> {
+    // Try zenity first, then kdialog, for desktops without xdg-desktop-portal.
+    if let Ok(out) = tokio::process::Command::new("zenity")
+        .args([
+            "--file-selection",
+            "--multiple",
+            "--separator=\n",
+            "--title",
+            title,
+        ])
+        .kill_on_drop(true)
+        .output()
+        .await
+    {
+        if out.status.success() {
+            let paths = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(|l| PathBuf::from(l.trim()))
+                .filter(|p| p.is_file())
+                .collect();
+            return Ok(paths);
+        }
+        // Exit code 1 means user cancelled zenity.
+        if out.status.code() == Some(1) {
+            return Ok(Vec::new());
+        }
+    }
+
+    if let Ok(out) = tokio::process::Command::new("kdialog")
+        .args(["--getopenfilename", "--multiple", "--separate-output", "--title", title])
+        .kill_on_drop(true)
+        .output()
+        .await
+    {
+        if out.status.success() {
+            let paths = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(|l| PathBuf::from(l.trim()))
+                .filter(|p| p.is_file())
+                .collect();
+            return Ok(paths);
+        }
+        if out.status.code() == Some(1) {
+            return Ok(Vec::new());
+        }
+    }
+
+    Err("Unable to open file chooser (xdg-desktop-portal / zenity / kdialog)".into())
+}
+
+/// Opens the native file chooser via XDG Desktop Portal (`org.freedesktop.portal.FileChooser`).
 pub async fn pick_files(locale: Locale) -> Result<Vec<PathBuf>, String> {
-    open_portal_file_chooser(PortalChooserConfig {
+    let title = t(locale, "Select files to attach");
+    match open_portal_file_chooser(PortalChooserConfig {
         token_prefix: "gemini_ui",
-        title: t(locale, "첨부할 파일 선택"),
-        accept_label: t(locale, "첨부"),
+        title,
+        accept_label: t(locale, "Attach"),
         directory: false,
         multiple: true,
-        kind_label: t(locale, "파일 선택기"),
+        kind_label: t(locale, "File picker"),
     })
     .await
+    {
+        Ok(paths) => Ok(paths),
+        Err(portal_err) => match pick_files_cli_fallback(title).await {
+            Ok(paths) => Ok(paths),
+            Err(_) => Err(portal_err),
+        },
+    }
 }
 
-/// XDG Desktop Portal을 통해 원격 제어 허용 폴더를 하나 선택한다.
+async fn pick_folder_cli_fallback(title: &str) -> Result<Option<PathBuf>, String> {
+    if let Ok(out) = tokio::process::Command::new("zenity")
+        .args(["--file-selection", "--directory", "--title", title])
+        .kill_on_drop(true)
+        .output()
+        .await
+    {
+        if out.status.success() {
+            let path = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(|l| PathBuf::from(l.trim()))
+                .find(|p| p.is_dir());
+            return Ok(path);
+        }
+        if out.status.code() == Some(1) {
+            return Ok(None);
+        }
+    }
+
+    if let Ok(out) = tokio::process::Command::new("kdialog")
+        .args(["--getexistingdirectory", "--title", title])
+        .kill_on_drop(true)
+        .output()
+        .await
+    {
+        if out.status.success() {
+            let path = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(|l| PathBuf::from(l.trim()))
+                .find(|p| p.is_dir());
+            return Ok(path);
+        }
+        if out.status.code() == Some(1) {
+            return Ok(None);
+        }
+    }
+
+    Err("Unable to open folder chooser (xdg-desktop-portal / zenity / kdialog)".into())
+}
+
+/// Selects a single allowed folder for remote control via XDG Desktop Portal.
 pub async fn pick_folder(locale: Locale) -> Result<Option<PathBuf>, String> {
-    let paths = open_portal_file_chooser(PortalChooserConfig {
+    let title = t(locale, "Select folder to allow for remote control");
+    match open_portal_file_chooser(PortalChooserConfig {
         token_prefix: "gemini_ui_dir",
-        title: t(locale, "원격 제어에 허용할 폴더 선택"),
-        accept_label: t(locale, "허용"),
+        title,
+        accept_label: t(locale, "Allow"),
         directory: true,
         multiple: false,
-        kind_label: t(locale, "폴더 선택기"),
+        kind_label: t(locale, "Folder picker"),
     })
-    .await?;
-    Ok(paths.into_iter().next())
+    .await
+    {
+        Ok(paths) => Ok(paths.into_iter().next()),
+        Err(portal_err) => match pick_folder_cli_fallback(title).await {
+            Ok(path) => Ok(path),
+            Err(_) => Err(portal_err),
+        },
+    }
 }
 
-fn file_uri_to_path(uri: &str) -> Option<PathBuf> {
+pub(crate) fn file_uri_to_path(uri: &str) -> Option<PathBuf> {
     let after_scheme = uri.strip_prefix("file://")?;
     let raw = if after_scheme.starts_with('/') {
         after_scheme
@@ -192,7 +300,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn file_uri_표준_및_localhost_경로_디코딩() {
+    fn file_uri_decodes_standard_and_localhost_paths() {
         assert_eq!(
             file_uri_to_path("file:///home/user/doc.txt"),
             Some(PathBuf::from("/home/user/doc.txt"))
@@ -205,7 +313,7 @@ mod tests {
             file_uri_to_path("file://LOCALHOST/var/log/app.log"),
             Some(PathBuf::from("/var/log/app.log"))
         );
-        // 원격 호스트나 잘못된 스킴, NUL 바이트는 거부한다.
+        // Reject remote hosts, invalid schemes, and NUL bytes.
         assert_eq!(file_uri_to_path("file://otherhost/share/a.txt"), None);
         assert_eq!(file_uri_to_path("file://localhost"), None);
         assert_eq!(file_uri_to_path("https://example.com/a.txt"), None);
@@ -213,10 +321,10 @@ mod tests {
     }
 
     #[test]
-    fn file_uri_퍼센트_인코딩_한글_공백_디코딩() {
+    fn file_uri_decodes_percent_encoded_unicode_and_spaces() {
         assert_eq!(
-            file_uri_to_path("file:///tmp/%ED%95%9C%EA%B8%80%20%ED%8C%8C%EC%9D%BC%201.png"),
-            Some(PathBuf::from("/tmp/한글 파일 1.png"))
+            file_uri_to_path("file:///tmp/caf%C3%A9%20file%201.png"),
+            Some(PathBuf::from("/tmp/café file 1.png"))
         );
         assert_eq!(
             file_uri_to_path("file://localhost/tmp/hello%20world%2520.txt"),
@@ -226,11 +334,11 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn file_uri_비_utf8_바이트_손실_없이_복원() {
+    fn file_uri_preserves_non_utf8_bytes_losslessly() {
         use std::os::unix::ffi::OsStrExt;
 
         let path = file_uri_to_path("file:///tmp/raw_%FF%FE_file.bin")
-            .expect("비-UTF-8 바이트 파일명도 복원되어야 함");
+            .expect("non-UTF-8 byte filename should be preserved");
         assert_eq!(path.as_os_str().as_bytes(), b"/tmp/raw_\xff\xfe_file.bin");
     }
 }

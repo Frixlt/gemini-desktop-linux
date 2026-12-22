@@ -26,7 +26,7 @@ func TestIsAllowedGoogleImageHost(t *testing.T) {
 	}
 	for _, host := range allowed {
 		if !isAllowedGoogleImageHost(host) {
-			t.Fatalf("허용되어야 할 호스트가 거부됨: %s", host)
+			t.Fatalf("expected allowed host to be accepted: %s", host)
 		}
 	}
 
@@ -40,41 +40,41 @@ func TestIsAllowedGoogleImageHost(t *testing.T) {
 	}
 	for _, host := range blocked {
 		if isAllowedGoogleImageHost(host) {
-			t.Fatalf("차단되어야 할 호스트가 허용됨: %s", host)
+			t.Fatalf("expected blocked host to be rejected: %s", host)
 		}
 	}
 }
 
 func TestCheckGoogleImageRedirect(t *testing.T) {
-	// 허용 호스트로의 HTTPS 리다이렉트는 통과하되 Authorization 헤더를 제거해야 함
+	// HTTPS redirect to an allowed host should pass while stripping the Authorization header
 	req, err := http.NewRequest(http.MethodGet, "https://lh3.googleusercontent.com/image.png", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	req.Header.Set("Authorization", "Bearer dummy-token")
 	if err := checkGoogleImageRedirect(req, []*http.Request{req}); err != nil {
-		t.Fatalf("허용된 리다이렉트가 실패함: %v", err)
+		t.Fatalf("allowed redirect failed: %v", err)
 	}
 	if got := req.Header.Get("Authorization"); got != "" {
-		t.Fatalf("리다이렉트 시 Authorization 헤더가 제거되지 않음: %q", got)
+		t.Fatalf("Authorization header was not stripped on redirect: %q", got)
 	}
 
-	// 외부 호스트 리다이렉트 차단
+	// Block redirect to external host
 	evilReq, _ := http.NewRequest(http.MethodGet, "https://evil.example.com/steal", nil)
 	if err := checkGoogleImageRedirect(evilReq, []*http.Request{req}); err == nil {
-		t.Fatalf("외부 호스트 리다이렉트가 차단되지 않음")
+		t.Fatalf("external host redirect was not blocked")
 	}
 
-	// 비암호화 HTTP 리다이렉트 차단
+	// Block unencrypted HTTP redirect
 	httpReq, _ := http.NewRequest(http.MethodGet, "http://lh3.googleusercontent.com/image.png", nil)
 	if err := checkGoogleImageRedirect(httpReq, []*http.Request{req}); err == nil {
-		t.Fatalf("HTTP 리다이렉트가 차단되지 않음")
+		t.Fatalf("HTTP redirect was not blocked")
 	}
 
-	// 리다이렉트 횟수 초과 차단
+	// Block excessive redirect count
 	tooMany := make([]*http.Request, 5)
 	if err := checkGoogleImageRedirect(req, tooMany); err == nil {
-		t.Fatalf("리다이렉트 5회 초과가 차단되지 않음")
+		t.Fatalf("more than 5 redirects were not blocked")
 	}
 }
 
@@ -87,23 +87,23 @@ func TestFetchAvatarBytesRejectsUnsafeURLs(t *testing.T) {
 		"file:///etc/passwd",
 	} {
 		if _, _, err := cli.FetchAvatarBytes(context.Background(), bad); err == nil {
-			t.Fatalf("비허용 아바타 URL이 통과됨: %q", bad)
+			t.Fatalf("disallowed avatar URL was accepted: %q", bad)
 		}
 	}
 }
 
 func TestDedupAppArtifacts(t *testing.T) {
 	in := []proto.AppArtifact{
-		{ID: "a1", ResponseID: "rc1", Kind: "document", ConversationID: "c1", Title: "대시보드", CreatedAtUnix: 100},
-		{ID: "a1", ResponseID: "rc1", Kind: "document", ConversationID: "c1", Title: "대시보드", CreatedAtUnix: 100},
-		{ID: "a2", ResponseID: "rc2", Kind: "document", ConversationID: "c1", Title: "대시보드", CreatedAtUnix: 100},
+		{ID: "a1", ResponseID: "rc1", Kind: "document", ConversationID: "c1", Title: "Dashboard", CreatedAtUnix: 100},
+		{ID: "a1", ResponseID: "rc1", Kind: "document", ConversationID: "c1", Title: "Dashboard", CreatedAtUnix: 100},
+		{ID: "a2", ResponseID: "rc2", Kind: "document", ConversationID: "c1", Title: "Dashboard", CreatedAtUnix: 100},
 		{ID: "i1", Kind: "image", ConversationID: "c2", URL: "https://lh3.googleusercontent.com/x", Title: "img"},
 		{ID: "i2", Kind: "image", ConversationID: "c2", URL: "https://lh3.googleusercontent.com/x", Title: "img"},
-		{ID: "d2", ResponseID: "rc3", Kind: "document", ConversationID: "c3", Title: "다른 문서", CreatedAtUnix: 200},
+		{ID: "d2", ResponseID: "rc3", Kind: "document", ConversationID: "c3", Title: "Other Document", CreatedAtUnix: 200},
 	}
 	got := dedupAppArtifacts(in)
 	if len(got) != 3 {
-		t.Fatalf("아티팩트 중복 제거 실패: 예상 3개, 실제 %d개 (%+v)", len(got), got)
+		t.Fatalf("artifact dedup failed: want 3, got %d (%+v)", len(got), got)
 	}
 }
 
@@ -118,7 +118,7 @@ func newTestAuthManager(t *testing.T) *auth.Manager {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	m := auth.NewManager()
 	if err := m.ImportToken(context.Background(), "ya29.test-token"); err != nil {
-		t.Fatalf("테스트 토큰 초기화 실패: %v", err)
+		t.Fatalf("failed to initialize test token: %v", err)
 	}
 	return m
 }
@@ -138,28 +138,28 @@ func TestTTLCallCacheGenerationPreventsStalePollution(t *testing.T) {
 			return "stale-value", nil
 		})
 		if err != nil {
-			t.Errorf("구세대 호출 실패: %v", err)
+			t.Errorf("old generation call failed: %v", err)
 		}
 		oldDone <- v
 	}()
 
 	<-started
-	// in-flight 도중 캐시 무효화
+	// Invalidate cache while in-flight
 	cache.Invalidate()
 
-	// 새 세대 요청은 구세대에 합류하지 않고 최신 값을 가져와야 한다.
+	// New generation request must not join the old generation and must fetch the fresh value.
 	fresh, err := cache.GetOrDo(context.Background(), time.Minute, func(ctx context.Context) (string, error) {
 		calls.Add(1)
 		return "fresh-value", nil
 	})
 	if err != nil || fresh != "fresh-value" {
-		t.Fatalf("새 세대 값 불일치: val=%q err=%v", fresh, err)
+		t.Fatalf("new generation value mismatch: val=%q err=%v", fresh, err)
 	}
 
-	// 이제 구세대가 늦게 완료되어도 캐시를 덮어쓰지 않아야 한다.
+	// Late completion of the old generation must not overwrite the cache.
 	close(releaseOld)
 	if gotOld := <-oldDone; gotOld != "stale-value" {
-		t.Fatalf("구세대 반환값 불일치: %q", gotOld)
+		t.Fatalf("old generation return value mismatch: %q", gotOld)
 	}
 
 	cached, err := cache.GetOrDo(context.Background(), time.Minute, func(ctx context.Context) (string, error) {
@@ -167,18 +167,18 @@ func TestTTLCallCacheGenerationPreventsStalePollution(t *testing.T) {
 		return "unexpected-refetch", nil
 	})
 	if err != nil || cached != "fresh-value" {
-		t.Fatalf("구세대 응답이 캐시를 오염시켰습니다: got=%q err=%v", cached, err)
+		t.Fatalf("old generation response polluted cache: got=%q err=%v", cached, err)
 	}
 	if calls.Load() != 2 {
-		t.Fatalf("원격 호출은 총 2회여야 함: %d", calls.Load())
+		t.Fatalf("expected 2 total remote calls, got %d", calls.Load())
 	}
 }
 
 func TestInvokeUnaryOnceFallbackPolicyAndDefaultDeadline(t *testing.T) {
-	cfg := &config.Config{DeviceID: "DEV-1", Locale: "ko-KR"}
+	cfg := &config.Config{DeviceID: "DEV-1", Locale: "en-US"}
 	authMgr := newTestAuthManager(t)
 
-	// 1) 이미 취소된 컨텍스트는 HTTP 호출 없이 즉시 반환
+	// 1) Already-canceled context returns immediately without making an HTTP call
 	var calls atomic.Int32
 	cli := &Client{
 		cfg:     cfg,
@@ -193,13 +193,13 @@ func TestInvokeUnaryOnceFallbackPolicyAndDefaultDeadline(t *testing.T) {
 	canceledCtx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, _, err := cli.invokeUnaryOnce(canceledCtx, PathListDevices, []byte{1}, "tok"); !errors.Is(err, context.Canceled) {
-		t.Fatalf("취소 컨텍스트 즉시 반환 기대: %v", err)
+		t.Fatalf("expected immediate return for canceled context: %v", err)
 	}
 	if calls.Load() != 0 {
-		t.Fatalf("취소 컨텍스트에서 HTTP 호출이 발생함: %d", calls.Load())
+		t.Fatalf("unexpected HTTP call made with canceled context: %d", calls.Load())
 	}
 
-	// 2) HTTP 500 오류 시 2차 /$rpc 폴백 금지 (비멱등 RPC 중복 실행 방지)
+	// 2) Disallow /$rpc fallback on HTTP 500 (prevent duplicate execution of non-idempotent RPCs)
 	calls.Store(0)
 	cli.h2Client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		calls.Add(1)
@@ -210,13 +210,13 @@ func TestInvokeUnaryOnceFallbackPolicyAndDefaultDeadline(t *testing.T) {
 		}, nil
 	})
 	if _, _, err := cli.invokeUnaryOnce(context.Background(), PathDeleteConversation, []byte{1}, "tok"); err == nil {
-		t.Fatal("HTTP 500 시 에러를 반환해야 함")
+		t.Fatal("expected error on HTTP 500")
 	}
 	if calls.Load() != 1 {
-		t.Fatalf("HTTP 500에서 /$rpc 폴백이 실행되면 안 됨: calls=%d", calls.Load())
+		t.Fatalf("/$rpc fallback must not run on HTTP 500: calls=%d", calls.Load())
 	}
 
-	// 3) HTTP 404 시 /$rpc 폴백 허용 + invokeUnary가 기본 30초 데드라인을 부여함 검증
+	// 3) Verify /$rpc fallback on HTTP 404 and default 30s deadline applied by invokeUnary
 	calls.Store(0)
 	var sawDeadline bool
 	cli.h2Client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -239,18 +239,18 @@ func TestInvokeUnaryOnceFallbackPolicyAndDefaultDeadline(t *testing.T) {
 	})
 	got, err := cli.invokeUnary(context.Background(), PathListDevices, []byte{1})
 	if err != nil || string(got) != "fallback-ok" {
-		t.Fatalf("404 폴백 실패: got=%q err=%v", got, err)
+		t.Fatalf("404 fallback failed: got=%q err=%v", got, err)
 	}
 	if calls.Load() != 2 {
-		t.Fatalf("404 시 2회(gRPC + /$rpc) 호출 기대: %d", calls.Load())
+		t.Fatalf("expected 2 calls (gRPC + /$rpc) on 404, got %d", calls.Load())
 	}
 	if !sawDeadline {
-		t.Fatal("데드라인 없는 ctx에 기본 30초 타임아웃이 부여되지 않았습니다")
+		t.Fatal("default 30s timeout was not applied to ctx without deadline")
 	}
 }
 
 func TestListAllConversationsFailsWhenNormalQueryFails(t *testing.T) {
-	cfg := &config.Config{DeviceID: "DEV-1", Locale: "ko-KR"}
+	cfg := &config.Config{DeviceID: "DEV-1", Locale: "en-US"}
 	authMgr := newTestAuthManager(t)
 
 	cli := &Client{
@@ -270,7 +270,7 @@ func TestListAllConversationsFailsWhenNormalQueryFails(t *testing.T) {
 					Body:       io.NopCloser(bytes.NewReader([]byte("normal list failed"))),
 				}, nil
 			}
-			// pinned/agent 쿼리는 성공(빈 응답)
+			// pinned/agent queries succeed (empty response)
 			hdr := make(http.Header)
 			hdr.Set("Content-Type", "application/grpc")
 			hdr.Set("Grpc-Status", "0")
@@ -283,12 +283,12 @@ func TestListAllConversationsFailsWhenNormalQueryFails(t *testing.T) {
 	}
 
 	if _, err := cli.ListAllConversations(context.Background(), 20); err == nil {
-		t.Fatal("핵심 일반 대화 목록(normalErr) 실패 시 에러를 반환해야 합니다")
+		t.Fatal("expected error when primary normal conversation list (normalErr) fails")
 	}
 }
 
 func TestStreamQueryCanceledContextBlocksEmptyAttachments(t *testing.T) {
-	cfg := &config.Config{DeviceID: "DEV-1", Locale: "ko-KR"}
+	cfg := &config.Config{DeviceID: "DEV-1", Locale: "en-US"}
 	authMgr := newTestAuthManager(t)
 
 	tmpFile := filepath.Join(t.TempDir(), "sample.txt")
@@ -312,39 +312,39 @@ func TestStreamQueryCanceledContextBlocksEmptyAttachments(t *testing.T) {
 	cancel()
 
 	_, err := cli.StreamQuery(canceledCtx, proto.ChatQueryParams{
-		Text:      "첨부 테스트",
+		Text:      "Attachment test",
 		FilePaths: []string{tmpFile},
 	}, nil)
 	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("취소된 컨텍스트에서 context.Canceled 기대, 실제=%v", err)
+		t.Fatalf("expected context.Canceled for canceled context, got %v", err)
 	}
 	if processQueryCalled.Load() {
-		t.Fatal("취소된 컨텍스트에서 빈 첨부로 ProcessQuery가 호출되었습니다")
+		t.Fatal("ProcessQuery was called with empty attachments on canceled context")
 	}
 }
 
 func TestSanitizeGRPCMessageRemovesStackTraceAndChannelDump(t *testing.T) {
 	raw := "com.google.assistant.boq.bard.application.utils.BardStatusException: Dependency RPC failed%0A%09at com.google.assistant.boq.bard.application.utils.rpcerrorpropagation.BasExceptionHandler.handlerRpcException(BasExceptionHandler.kt:196)%0A%09at java.base/java.lang.Thread.run(Unknown Source)%0ACaused by: com.google.net.rpc3.client.RpcClientException: DEADLINE_EXCEEDED;footprints/Footprints.StSearch;Deadline (9.9997069s) expired in RpcNetChannel; Channel_58296{reachable=true, Server=[2002:a17::1]:9801}%0A%09at com.google.net.rpc3.kotlin.stub.CoroutineRpcStub.unaryFunctionConverter(CoroutineRpcStub.kt:74)"
-	gerr := newGRPCStatusError("gRPC 오류", "13", raw)
+	gerr := newGRPCStatusError("gRPC error", "13", raw)
 	got := gerr.Error()
 	if !strings.Contains(got, "Dependency RPC failed: DEADLINE_EXCEEDED; footprints/Footprints.StSearch; Deadline (9.9997069s) expired in RpcNetChannel") {
-		t.Fatalf("핵심 원인 요약 누락: %s", got)
+		t.Fatalf("missing root-cause summary: %s", got)
 	}
 	for _, forbidden := range []string{"%0A", "BasExceptionHandler", "Channel_58296", "2002:a17"} {
 		if strings.Contains(got, forbidden) {
-			t.Fatalf("불필요한 내부 스택/디버그 정보(%s)가 남았습니다: %s", forbidden, got)
+			t.Fatalf("unwanted internal stack/debug info (%s) remained: %s", forbidden, got)
 		}
 	}
 	if !gerr.isTransient() {
-		t.Fatal("status=13 + DEADLINE_EXCEEDED 오류는 일시적 오류로 판정돼야 합니다")
+		t.Fatal("status=13 + DEADLINE_EXCEEDED error should be classified as transient")
 	}
 }
 
 func TestInvokeUnaryRetriesTransientReadRPCOnce(t *testing.T) {
-	cfg := &config.Config{DeviceID: "DEV-1", Locale: "ko-KR"}
+	cfg := &config.Config{DeviceID: "DEV-1", Locale: "en-US"}
 	authMgr := newTestAuthManager(t)
 
-	// 1) 멱등 읽기 RPC는 일시적 status=13(DEADLINE_EXCEEDED) 발생 시 1회 재시도해 복구한다.
+	// 1) Idempotent read RPC retries once and recovers on transient status=13 (DEADLINE_EXCEEDED).
 	var readCalls atomic.Int32
 	readCli := &Client{
 		cfg:             cfg,
@@ -376,13 +376,13 @@ func TestInvokeUnaryRetriesTransientReadRPCOnce(t *testing.T) {
 	}
 	got, err := readCli.invokeUnary(context.Background(), PathListConversations, []byte{1})
 	if err != nil {
-		t.Fatalf("읽기 RPC 1회 재시도 복구 실패: %v", err)
+		t.Fatalf("read RPC failed to recover after 1 retry: %v", err)
 	}
 	if string(got) != "ok" || readCalls.Load() != 2 {
-		t.Fatalf("재시도 결과 불일치: got=%q calls=%d", string(got), readCalls.Load())
+		t.Fatalf("retry result mismatch: got=%q calls=%d", string(got), readCalls.Load())
 	}
 
-	// 2) 비멱등 쓰기 RPC는 일시적 오류가 나도 중복 재시도하지 않는다.
+	// 2) Non-idempotent write RPC must not retry on transient errors.
 	var writeCalls atomic.Int32
 	writeCli := &Client{
 		cfg:             cfg,
@@ -404,9 +404,9 @@ func TestInvokeUnaryRetriesTransientReadRPCOnce(t *testing.T) {
 		},
 	}
 	if _, err := writeCli.invokeUnary(context.Background(), PathDeleteConversation, []byte{1}); err == nil {
-		t.Fatal("쓰기 RPC 오류 시 에러를 반환해야 합니다")
+		t.Fatal("expected error on write RPC failure")
 	}
 	if writeCalls.Load() != 1 {
-		t.Fatalf("쓰기 RPC는 재시도하지 않아야 합니다: calls=%d", writeCalls.Load())
+		t.Fatalf("write RPC must not retry: calls=%d", writeCalls.Load())
 	}
 }

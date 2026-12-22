@@ -1,12 +1,12 @@
 #!/bin/sh
-# 릴리즈 노트 관리 스크립트:
+# Release notes management script:
 #   sh scripts/release-notes.sh promote <version> [date] [changelog]
 #   sh scripts/release-notes.sh extract <tag> [output_file] [changelog]
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cmd=${1:-}
-[ -n "$cmd" ] || { echo "사용: $0 <promote|extract> ..." >&2; exit 2; }
+[ -n "$cmd" ] || { echo "Usage: $0 <promote|extract> ..." >&2; exit 2; }
 shift
 
 repo_url() {
@@ -60,7 +60,7 @@ extract_section_raw() {
     }
     in_sec { print }
   ' "$file" | awk '
-    # 단일 줄 HTML 주석 제거 후 앞뒤 빈 줄 트리밍
+    # Strip single-line HTML comments and trim leading/trailing blank lines
     /^[[:space:]]*<!--.*-->[[:space:]]*$/ { next }
     { lines[++n] = $0 }
     END {
@@ -79,21 +79,21 @@ cmd_promote() {
   changelog=${3:-"$root/CHANGELOG.md"}
   ver=${ver#v}
   if ! printf '%s' "$ver" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-    echo "사용: $0 promote <major.minor.patch> [YYYY-MM-DD] [changelog]" >&2
+    echo "Usage: $0 promote <major.minor.patch> [YYYY-MM-DD] [changelog]" >&2
     exit 2
   fi
   tag="v${ver}"
-  [ -f "$changelog" ] || { echo "CHANGELOG.md 없음: $changelog (건너뜀)" >&2; exit 0; }
+  [ -f "$changelog" ] || { echo "CHANGELOG.md not found: $changelog (skipping)" >&2; exit 0; }
 
-  # 이미 해당 버전 섹션이 있으면 멱등하게 종료
+  # Exit idempotently if this version section already exists
   if grep -Eq "^## \[(v)?${ver}\]" "$changelog"; then
-    echo "CHANGELOG.md에 이미 [${tag}] 섹션이 있어 승격을 건너뜁니다."
+    echo "CHANGELOG.md already has section [${tag}]; skipping promotion."
     exit 0
   fi
 
   unreleased=$(extract_section_raw "$changelog" "Unreleased")
   if [ -z "$unreleased" ]; then
-    echo "CHANGELOG.md의 [Unreleased] 섹션이 비어 있어 승격을 건너뜁니다."
+    echo "CHANGELOG.md [Unreleased] section is empty; skipping promotion."
     exit 0
   fi
 
@@ -113,7 +113,7 @@ cmd_promote() {
       next
     }
     promoted == 1 && /^[[:space:]]*<!--.*-->[[:space:]]*$/ {
-      # Unreleased 바로 아래 안내 주석은 새 버전 섹션으로 옮기지 않음
+      # Do not move the guidance comment under Unreleased into the new version section
       promoted = 2
       next
     }
@@ -138,7 +138,7 @@ cmd_extract() {
   raw_tag=${1:-}
   out=${2:-}
   changelog=${3:-"$root/CHANGELOG.md"}
-  [ -n "$raw_tag" ] || { echo "사용: $0 extract <tag> [output_file] [changelog]" >&2; exit 2; }
+  [ -n "$raw_tag" ] || { echo "Usage: $0 extract <tag> [output_file] [changelog]" >&2; exit 2; }
   ver=${raw_tag#v}
   tag="v${ver}"
   prev_tag=$(find_prev_tag "$tag")
@@ -194,7 +194,7 @@ case "$cmd" in
   promote) cmd_promote "$@" ;;
   extract) cmd_extract "$@" ;;
   *)
-    echo "알 수 없는 명령: $cmd (promote 또는 extract 사용)" >&2
+    echo "Unknown command: $cmd (use promote or extract)" >&2
     exit 2
     ;;
 esac

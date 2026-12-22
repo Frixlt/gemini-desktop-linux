@@ -18,13 +18,13 @@ func TestStructRoundTrip(t *testing.T) {
 	decoded := DecodeStruct(encoded)
 
 	if decoded["command"] != "ls -la" {
-		t.Fatalf("command 불일치: %v", decoded["command"])
+		t.Fatalf("command mismatch: %v", decoded["command"])
 	}
 	if decoded["exit_code"] != float64(0) {
-		t.Fatalf("exit_code 불일치: %v", decoded["exit_code"])
+		t.Fatalf("exit_code mismatch: %v", decoded["exit_code"])
 	}
 	if decoded["success"] != true {
-		t.Fatalf("success 불일치: %v", decoded["success"])
+		t.Fatalf("success mismatch: %v", decoded["success"])
 	}
 }
 
@@ -44,16 +44,16 @@ func TestExecuteRemoteToolsDecode(t *testing.T) {
 
 	ev, err := DecodeExecuteRemoteToolsResponse(resp.Bytes())
 	if err != nil {
-		t.Fatalf("디코딩 실패: %v", err)
+		t.Fatalf("decode failed: %v", err)
 	}
 	if len(ev.FunctionCalls) != 1 {
-		t.Fatalf("FunctionCalls 개수 불일치: %d", len(ev.FunctionCalls))
+		t.Fatalf("FunctionCalls count mismatch: %d", len(ev.FunctionCalls))
 	}
 	if ev.FunctionCalls[0].Name != "run_command" || ev.FunctionCalls[0].ID != "call_123" {
-		t.Fatalf("FunctionCall 메타 불일치: %+v", ev.FunctionCalls[0])
+		t.Fatalf("FunctionCall metadata mismatch: %+v", ev.FunctionCalls[0])
 	}
 	if ev.FunctionCalls[0].Args["command"] != "uname -a" {
-		t.Fatalf("FunctionCall 인자 불일치: %+v", ev.FunctionCalls[0].Args)
+		t.Fatalf("FunctionCall args mismatch: %+v", ev.FunctionCalls[0].Args)
 	}
 }
 
@@ -69,10 +69,10 @@ func TestWakeUpPayloadDecode(t *testing.T) {
 
 	ev, err := DecodeWakeUpPayload(2, "remote-tool-wakeup/1", wakeup.Bytes())
 	if err != nil {
-		t.Fatalf("WakeUp 디코딩 실패: %v", err)
+		t.Fatalf("WakeUp decode failed: %v", err)
 	}
 	if ev.SessionRoutingKey != "rk_abc123" || ev.RoutingToken != "rt_token456" || ev.TargetDeviceID != "dev-uuid-1" {
-		t.Fatalf("WakeUp 필드 불일치: %+v", ev)
+		t.Fatalf("WakeUp field mismatch: %+v", ev)
 	}
 }
 
@@ -106,18 +106,18 @@ func TestDecodeMultiWatchResponseBatch(t *testing.T) {
 
 	changes, needsReconnect, err := DecodeMultiWatchResponseBatch(batch.Bytes())
 	if err != nil || needsReconnect {
-		t.Fatalf("DecodeMultiWatchResponseBatch 실패: %v (reconnect=%v)", err, needsReconnect)
+		t.Fatalf("DecodeMultiWatchResponseBatch failed: %v (reconnect=%v)", err, needsReconnect)
 	}
 	if len(changes) != 1 {
-		t.Fatalf("ObjectChange 개수 불일치: %d", len(changes))
+		t.Fatalf("ObjectChange count mismatch: %d", len(changes))
 	}
 	if changes[0].StreamID != 2 || changes[0].ObjectPath != "remote-tool-wakeup/evt-1" || string(changes[0].Payload) != "payload-bytes" {
-		t.Fatalf("ObjectChange 필드 불일치: %+v", changes[0])
+		t.Fatalf("ObjectChange field mismatch: %+v", changes[0])
 	}
 }
 
 func TestDecodeMultiWatchResponseBatchWithActivity(t *testing.T) {
-	// Case 1: Checkpoint (WatchResponse field 3)만 포함된 배치 -> hasWatchActivity=true, needsReconnect=false
+	// Case 1: Batch containing only Checkpoint (WatchResponse field 3) -> hasWatchActivity=true, needsReconnect=false
 	cpWatchResp := NewBuilder()
 	cpWatchResp.AppendBytes(3, []byte{0x08, 0x01})
 	cpMultiResp := NewBuilder()
@@ -128,13 +128,13 @@ func TestDecodeMultiWatchResponseBatchWithActivity(t *testing.T) {
 
 	changes, hasActivity, needsReconnect, err := DecodeMultiWatchResponseBatchWithActivity(cpBatch.Bytes())
 	if err != nil {
-		t.Fatalf("Checkpoint 디코딩 실패: %v", err)
+		t.Fatalf("Checkpoint decode failed: %v", err)
 	}
 	if !hasActivity || needsReconnect || len(changes) != 0 {
-		t.Fatalf("Checkpoint 판정 불일치: activity=%v, reconnect=%v, len=%d", hasActivity, needsReconnect, len(changes))
+		t.Fatalf("Checkpoint result mismatch: activity=%v, reconnect=%v, len=%d", hasActivity, needsReconnect, len(changes))
 	}
 
-	// Case 2: WatchError (WatchResponse field 4, stream=2)만 포함된 배치 -> hasWatchActivity=false, needsReconnect=true
+	// Case 2: Batch containing only WatchError (WatchResponse field 4, stream=2) -> hasWatchActivity=false, needsReconnect=true
 	errStatus := NewBuilder()
 	errStatus.AppendInt32Always(1, 13)
 	errStatus.AppendString(2, "internal error")
@@ -148,10 +148,10 @@ func TestDecodeMultiWatchResponseBatchWithActivity(t *testing.T) {
 
 	changes, hasActivity, needsReconnect, err = DecodeMultiWatchResponseBatchWithActivity(errBatch.Bytes())
 	if err != nil {
-		t.Fatalf("WatchError 디코딩 실패: %v", err)
+		t.Fatalf("WatchError decode failed: %v", err)
 	}
 	if hasActivity || !needsReconnect || len(changes) != 0 {
-		t.Fatalf("WatchError 판정 불일치: activity=%v, reconnect=%v, len=%d", hasActivity, needsReconnect, len(changes))
+		t.Fatalf("WatchError result mismatch: activity=%v, reconnect=%v, len=%d", hasActivity, needsReconnect, len(changes))
 	}
 }
 
@@ -159,7 +159,7 @@ func TestParseFieldsOverflowProtection(t *testing.T) {
 	// tag=0x0a (field 1, WireBytes), varint=0xffffffffffffffff (math.MaxUint64)
 	malformed := []byte{0x0a, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01}
 	if _, err := ParseFields(malformed); err == nil {
-		t.Fatalf("오버플로 WireBytes 입력에서 에러가 반환되어야 함")
+		t.Fatalf("expected error for overflowing WireBytes input")
 	}
 }
 
@@ -175,13 +175,13 @@ func TestWakeUpRefreshDeviceStatusAndUIState(t *testing.T) {
 
 	ev, err := DecodeWakeUpPayload(1, "bard-client-sync", sig.Bytes())
 	if err != nil {
-		t.Fatalf("RefreshDeviceStatus 디코딩 실패: %v", err)
+		t.Fatalf("RefreshDeviceStatus decode failed: %v", err)
 	}
 	if !ev.RefreshDeviceStatus || ev.RefreshDeviceID != "DEV-1" || !ev.RefreshRemoteEnabled {
-		t.Fatalf("RefreshDeviceStatus 필드 불일치: %+v", ev)
+		t.Fatalf("RefreshDeviceStatus field mismatch: %+v", ev)
 	}
 
-	// FunctionResponseInput UIState(field 5) 인코딩 검증
+	// Verify FunctionResponseInput UIState (field 5) encoding
 	encoded := EncodeRemoteToolResultRequest(nil, []FunctionResponseInput{{
 		Name:     "ui_control",
 		ID:       "call-1",
@@ -190,7 +190,7 @@ func TestWakeUpRefreshDeviceStatusAndUIState(t *testing.T) {
 	}})
 	top, err := ParseFields(encoded)
 	if err != nil || len(top) == 0 {
-		t.Fatalf("EncodeRemoteToolResultRequest 파싱 실패: %v", err)
+		t.Fatalf("EncodeRemoteToolResultRequest parse failed: %v", err)
 	}
 	resFields, _ := ParseFields(top[0].Bytes)
 	frFields, _ := ParseFields(resFields[0].Bytes)
@@ -201,7 +201,7 @@ func TestWakeUpRefreshDeviceStatusAndUIState(t *testing.T) {
 		}
 	}
 	if gotUIState != `{"focused":"editor"}` {
-		t.Fatalf("UIState(field 5) 불일치: %q", gotUIState)
+		t.Fatalf("UIState (field 5) mismatch: %q", gotUIState)
 	}
 }
 
@@ -217,10 +217,10 @@ func TestDecodeUsageInfoNaNProtected(t *testing.T) {
 
 	info, err := DecodeGetUsageInfoResponse(root.Bytes())
 	if err != nil || len(info.Buckets) != 1 {
-		t.Fatalf("DecodeGetUsageInfoResponse 실패: %v", err)
+		t.Fatalf("DecodeGetUsageInfoResponse failed: %v", err)
 	}
 	if info.Buckets[0].UsedRatio != 0 {
-		t.Fatalf("NaN UsedRatio는 0으로 정규화되어야 함: %v", info.Buckets[0].UsedRatio)
+		t.Fatalf("expected NaN UsedRatio to be normalized to 0: %v", info.Buckets[0].UsedRatio)
 	}
 }
 
@@ -232,50 +232,50 @@ func TestAppendInt32NegativeSignExtension(t *testing.T) {
 
 	fields, err := ParseFields(b.Bytes())
 	if err != nil {
-		t.Fatalf("ParseFields 실패: %v", err)
+		t.Fatalf("ParseFields failed: %v", err)
 	}
 	if len(fields) != 3 {
-		t.Fatalf("필드 3개 기대, 실제=%d", len(fields))
+		t.Fatalf("expected 3 fields, got=%d", len(fields))
 	}
 	if fields[0].Varint != ^uint64(0) || int32(fields[0].Varint) != -1 {
-		t.Fatalf("음수 int32(-1)는 64비트 부호 확장(0xffffffffffffffff)되어야 함: got=0x%x (%d)", fields[0].Varint, int32(fields[0].Varint))
+		t.Fatalf("negative int32(-1) must sign-extend to 64 bits (0xffffffffffffffff): got=0x%x (%d)", fields[0].Varint, int32(fields[0].Varint))
 	}
 	neg42 := int64(-42)
 	wantNeg42 := uint64(neg42)
 	if fields[1].Varint != wantNeg42 || int32(fields[1].Varint) != -42 {
-		t.Fatalf("음수 int32(-42) 부호 확장 불일치: got=0x%x want=0x%x", fields[1].Varint, wantNeg42)
+		t.Fatalf("negative int32(-42) sign extension mismatch: got=0x%x want=0x%x", fields[1].Varint, wantNeg42)
 	}
 	if fields[2].Varint != 0 {
-		t.Fatalf("0 값 불일치: %d", fields[2].Varint)
+		t.Fatalf("zero value mismatch: %d", fields[2].Varint)
 	}
 }
 
 func TestParseFieldsFieldNumRangeAndMaxCount(t *testing.T) {
-	// 필드 번호 0 (tag=0x00, value=0x01)
+	// Field number 0 (tag=0x00, value=0x01)
 	if _, err := ParseFields([]byte{0x00, 0x01}); err == nil {
-		t.Fatalf("필드 번호 0에서 에러가 반환되어야 함")
+		t.Fatalf("expected error for field number 0")
 	}
 
-	// 필드 번호 상한(536870911) 초과: 536870912
+	// Exceeds max field number (536870911): 536870912
 	over := NewBuilder()
 	over.AppendVarint((uint64(maxProtoFieldNum+1) << 3) | WireVarint)
 	over.AppendVarint(1)
 	if _, err := ParseFields(over.Bytes()); err == nil {
-		t.Fatalf("필드 번호 범위 초과에서 에러가 반환되어야 함")
+		t.Fatalf("expected error for out-of-range field number")
 	}
 
-	// 단일 메시지 최대 필드 수 상한 초과
+	// Exceeds maximum field count per single message
 	many := make([]byte, 0, (maxFieldsPerMsg+1)*2)
 	for i := 0; i <= maxFieldsPerMsg; i++ {
 		many = append(many, 0x08, 0x01) // field 1, varint 1
 	}
 	if _, err := ParseFields(many); err == nil {
-		t.Fatalf("최대 필드 수(%d) 초과 시 에러가 반환되어야 함", maxFieldsPerMsg)
+		t.Fatalf("expected error when exceeding max field count (%d)", maxFieldsPerMsg)
 	}
 }
 
 func TestDecodeStructAndValueDepthLimit(t *testing.T) {
-	// 깊이 80단계 중첩 Struct 생성
+	// Create a Struct nested 80 levels deep
 	cur := EncodeStruct(map[string]any{"leaf": "ok"})
 	for i := 0; i < 80; i++ {
 		val := NewBuilder()
@@ -300,13 +300,13 @@ func TestDecodeStructAndValueDepthLimit(t *testing.T) {
 		node = next
 	}
 	if depth > maxStructDepth {
-		t.Fatalf("재귀 깊이 제한(%d)을 초과함: depth=%d", maxStructDepth, depth)
+		t.Fatalf("exceeded recursion depth limit (%d): depth=%d", maxStructDepth, depth)
 	}
 	if _, hasLeaf := node["leaf"]; hasLeaf {
-		t.Fatalf("깊이 제한을 초과한 리프가 디코딩되면 안 됨")
+		t.Fatalf("leaf beyond depth limit must not be decoded")
 	}
 
-	// 깊이 80단계 중첩 ListValue 생성
+	// Create a ListValue nested 80 levels deep
 	curListVal := EncodeValue("leaf")
 	for i := 0; i < 80; i++ {
 		list := NewBuilder()
@@ -328,6 +328,6 @@ func TestDecodeStructAndValueDepthLimit(t *testing.T) {
 		curAny = items[0]
 	}
 	if listDepth > maxStructDepth {
-		t.Fatalf("ListValue 재귀 깊이 제한(%d)을 초과함: depth=%d", maxStructDepth, listDepth)
+		t.Fatalf("ListValue exceeded recursion depth limit (%d): depth=%d", maxStructDepth, listDepth)
 	}
 }

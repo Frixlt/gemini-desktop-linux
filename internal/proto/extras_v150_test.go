@@ -23,7 +23,7 @@ func TestEncodeDesktopDeviceInfoWithSkillDeclarationsAndMcpTools(t *testing.T) {
 			{
 				SkillNamespace: "user",
 				Name:           "deploy-test",
-				Description:    "배포 테스트 자동화",
+				Description:    "Automate deployment tests",
 				Content:        "# Deploy Test\nsteps...",
 			},
 		},
@@ -31,7 +31,7 @@ func TestEncodeDesktopDeviceInfoWithSkillDeclarationsAndMcpTools(t *testing.T) {
 
 	fields, err := ParseFields(encoded)
 	if err != nil {
-		t.Fatalf("ParseFields 실패: %v", err)
+		t.Fatalf("ParseFields failed: %v", err)
 	}
 	var gotMCP, gotSkill bool
 	for _, f := range fields {
@@ -39,7 +39,7 @@ func TestEncodeDesktopDeviceInfoWithSkillDeclarationsAndMcpTools(t *testing.T) {
 		case 10:
 			sub, err := ParseFields(f.Bytes)
 			if err != nil {
-				t.Fatalf("bundled_mcp_servers 파싱 실패: %v", err)
+				t.Fatalf("failed to parse bundled_mcp_servers: %v", err)
 			}
 			var serverID string
 			var manifestVer uint64
@@ -63,13 +63,13 @@ func TestEncodeDesktopDeviceInfoWithSkillDeclarationsAndMcpTools(t *testing.T) {
 				}
 			}
 			if serverID != "git" || manifestVer != 2 || toolName != "git_status" || schemaHash != 12345 {
-				t.Fatalf("bundled_mcp_servers 불일치: id=%q ver=%d tool=%q hash=%d", serverID, manifestVer, toolName, schemaHash)
+				t.Fatalf("bundled_mcp_servers mismatch: id=%q ver=%d tool=%q hash=%d", serverID, manifestVer, toolName, schemaHash)
 			}
 			gotMCP = true
 		case 11:
 			sub, err := ParseFields(f.Bytes)
 			if err != nil {
-				t.Fatalf("skill_declarations 파싱 실패: %v", err)
+				t.Fatalf("failed to parse skill_declarations: %v", err)
 			}
 			var ns, name, desc, content string
 			for _, sf := range sub {
@@ -84,23 +84,23 @@ func TestEncodeDesktopDeviceInfoWithSkillDeclarationsAndMcpTools(t *testing.T) {
 					content = string(sf.Bytes)
 				}
 			}
-			if ns != "user" || name != "deploy-test" || desc != "배포 테스트 자동화" || content != "# Deploy Test\nsteps..." {
-				t.Fatalf("skill_declarations 불일치: ns=%q name=%q desc=%q content=%q", ns, name, desc, content)
+			if ns != "user" || name != "deploy-test" || desc != "Automate deployment tests" || content != "# Deploy Test\nsteps..." {
+				t.Fatalf("skill_declarations mismatch: ns=%q name=%q desc=%q content=%q", ns, name, desc, content)
 			}
 			gotSkill = true
 		}
 	}
 	if !gotMCP || !gotSkill {
-		t.Fatalf("필드 10/11 누락: gotMCP=%v gotSkill=%v", gotMCP, gotSkill)
+		t.Fatalf("missing fields 10/11: gotMCP=%v gotSkill=%v", gotMCP, gotSkill)
 	}
 }
 
 func TestBranchConversationCodec(t *testing.T) {
-	meta := EncodeChatRequestMetadata("ko-KR", "Asia/Seoul", "DEV-1")
+	meta := EncodeChatRequestMetadata("en-US", "UTC", "DEV-1")
 	req := EncodeBranchConversationRequest(meta, "c_orig", "r_turn1", "rc_resp1")
 	fields, err := ParseFields(req)
 	if err != nil {
-		t.Fatalf("요청 파싱 실패: %v", err)
+		t.Fatalf("failed to parse request: %v", err)
 	}
 	got := map[uint32]string{}
 	hasMeta := false
@@ -112,31 +112,31 @@ func TestBranchConversationCodec(t *testing.T) {
 		}
 	}
 	if got[1] != "c_orig" || got[2] != "r_turn1" || got[3] != "rc_resp1" || !hasMeta {
-		t.Fatalf("BranchConversation 요청 인코딩 불일치: got=%v hasMeta=%v", got, hasMeta)
+		t.Fatalf("BranchConversation request encoding mismatch: got=%v hasMeta=%v", got, hasMeta)
 	}
 
 	conv := NewBuilder()
 	conv.AppendString(1, "c_branched")
-	conv.AppendString(2, "분기된 대화")
+	conv.AppendString(2, "Branched Chat")
 	conv.AppendBool(3, true)
 	resp := NewBuilder()
 	resp.AppendMessage(1, conv.Bytes())
 
 	summary, err := DecodeBranchConversationResponse(resp.Bytes())
 	if err != nil {
-		t.Fatalf("응답 디코딩 실패: %v", err)
+		t.Fatalf("failed to decode response: %v", err)
 	}
-	if summary.ConversationID != "c_branched" || summary.Title != "분기된 대화" || !summary.Pinned {
-		t.Fatalf("분기 대화 요약 불일치: %+v", summary)
+	if summary.ConversationID != "c_branched" || summary.Title != "Branched Chat" || !summary.Pinned {
+		t.Fatalf("branched conversation summary mismatch: %+v", summary)
 	}
 }
 
 func TestListSkillsAndSetSkillEnabledCodec(t *testing.T) {
-	meta := EncodeChatRequestMetadata("ko-KR", "Asia/Seoul", "DEV-1")
+	meta := EncodeChatRequestMetadata("en-US", "UTC", "DEV-1")
 	req := EncodeListSkillsRequest(meta, true, 25, "tok_2")
 	fields, err := ParseFields(req)
 	if err != nil {
-		t.Fatalf("ListSkills 요청 파싱 실패: %v", err)
+		t.Fatalf("failed to parse ListSkills request: %v", err)
 	}
 	var gotMeta, gotInc bool
 	var gotPage uint64
@@ -154,16 +154,16 @@ func TestListSkillsAndSetSkillEnabledCodec(t *testing.T) {
 		}
 	}
 	if !gotMeta || !gotInc || gotPage != 25 || gotTok != "tok_2" {
-		t.Fatalf("ListSkills 요청 불일치: meta=%v inc=%v page=%d tok=%q", gotMeta, gotInc, gotPage, gotTok)
+		t.Fatalf("ListSkills request mismatch: meta=%v inc=%v page=%d tok=%q", gotMeta, gotInc, gotPage, gotTok)
 	}
 
 	ts := NewBuilder()
 	ts.AppendInt64(1, 1795000000)
 	sk := NewBuilder()
 	sk.AppendString(1, "skill_01")
-	sk.AppendString(2, "코드 리뷰어")
-	sk.AppendString(3, "PR 리뷰 자동화")
-	sk.AppendString(4, "diff를 검토하세요")
+	sk.AppendString(2, "Code Reviewer")
+	sk.AppendString(3, "Automate PR reviews")
+	sk.AppendString(4, "Review the diff")
 	sk.AppendBool(5, true)
 	sk.AppendString(6, "blob_abc")
 	sk.AppendString(8, "# SKILL.md")
@@ -179,20 +179,20 @@ func TestListSkillsAndSetSkillEnabledCodec(t *testing.T) {
 
 	listRes, err := DecodeListSkillsResponse(resp.Bytes())
 	if err != nil {
-		t.Fatalf("ListSkills 응답 디코딩 실패: %v", err)
+		t.Fatalf("failed to decode ListSkills response: %v", err)
 	}
 	if listRes.NextPageToken != "next_cursor" || len(listRes.Skills) != 1 {
-		t.Fatalf("ListSkills 응답 불일치: %+v", listRes)
+		t.Fatalf("ListSkills response mismatch: %+v", listRes)
 	}
 	s0 := listRes.Skills[0]
-	if s0.SkillID != "skill_01" || s0.DisplayName != "코드 리뷰어" || !s0.Enabled || !s0.IsShared || s0.UpdatedAtUnix != 1795000000 {
-		t.Fatalf("스킬 필드 불일치: %+v", s0)
+	if s0.SkillID != "skill_01" || s0.DisplayName != "Code Reviewer" || !s0.Enabled || !s0.IsShared || s0.UpdatedAtUnix != 1795000000 {
+		t.Fatalf("skill field mismatch: %+v", s0)
 	}
 
 	setReq := EncodeSetSkillEnabledRequest(meta, "skill_01", false)
 	setFields, err := ParseFields(setReq)
 	if err != nil {
-		t.Fatalf("SetSkillEnabled 요청 파싱 실패: %v", err)
+		t.Fatalf("failed to parse SetSkillEnabled request: %v", err)
 	}
 	var gotID string
 	var gotSetMeta bool
@@ -204,23 +204,23 @@ func TestListSkillsAndSetSkillEnabledCodec(t *testing.T) {
 		}
 	}
 	if gotID != "skill_01" || !gotSetMeta {
-		t.Fatalf("SetSkillEnabled 요청 불일치: id=%q meta=%v", gotID, gotSetMeta)
+		t.Fatalf("SetSkillEnabled request mismatch: id=%q meta=%v", gotID, gotSetMeta)
 	}
 
 	setResp := NewBuilder()
 	setResp.AppendMessage(1, sk.Bytes())
 	updated, err := DecodeSetSkillEnabledResponse(setResp.Bytes())
 	if err != nil || updated.SkillID != "skill_01" {
-		t.Fatalf("SetSkillEnabled 응답 디코딩 실패: %+v, err=%v", updated, err)
+		t.Fatalf("failed to decode SetSkillEnabled response: %+v, err=%v", updated, err)
 	}
 }
 
 func TestCheckGeminiQuotaCodec(t *testing.T) {
-	meta := EncodeChatRequestMetadata("ko-KR", "Asia/Seoul", "DEV-1")
+	meta := EncodeChatRequestMetadata("en-US", "UTC", "DEV-1")
 	req := EncodeCheckGeminiQuotaRequest(meta, []QuotaContext{{Mode: 2, Action: 1, UserTier: 3}}, 1795000000000)
 	reqFields, err := ParseFields(req)
 	if err != nil {
-		t.Fatalf("CheckGeminiQuota 요청 파싱 실패: %v", err)
+		t.Fatalf("failed to parse CheckGeminiQuota request: %v", err)
 	}
 	var gotCtx, gotMeta bool
 	var gotTime uint64
@@ -235,7 +235,7 @@ func TestCheckGeminiQuotaCodec(t *testing.T) {
 		}
 	}
 	if !gotCtx || !gotMeta || gotTime != 1795000000000 {
-		t.Fatalf("CheckGeminiQuota 요청 불일치: ctx=%v time=%d meta=%v", gotCtx, gotTime, gotMeta)
+		t.Fatalf("CheckGeminiQuota request mismatch: ctx=%v time=%d meta=%v", gotCtx, gotTime, gotMeta)
 	}
 
 	qctx := NewBuilder()
@@ -244,9 +244,9 @@ func TestCheckGeminiQuotaCodec(t *testing.T) {
 	ts := NewBuilder()
 	ts.AppendInt64(1, 1795010000)
 	snack := NewBuilder()
-	snack.AppendString(1, "한도 안내 배너")
+	snack.AppendString(1, "Quota notice banner")
 	disc := NewBuilder()
-	disc.AppendString(1, "잔여 80%")
+	disc.AppendString(1, "80% remaining")
 	banner := NewBuilder()
 	banner.AppendMessage(2, snack.Bytes())
 	banner.AppendMessage(3, disc.Bytes())
@@ -267,15 +267,15 @@ func TestCheckGeminiQuotaCodec(t *testing.T) {
 
 	res, err := DecodeCheckGeminiQuotaResponse(resp.Bytes())
 	if err != nil {
-		t.Fatalf("CheckGeminiQuota 응답 디코딩 실패: %v", err)
+		t.Fatalf("failed to decode CheckGeminiQuota response: %v", err)
 	}
 	if res.BestBardModeForNextTurn != "gemini_4_neon" || len(res.Quotas) != 1 {
-		t.Fatalf("CheckGeminiQuota 응답 불일치: %+v", res)
+		t.Fatalf("CheckGeminiQuota response mismatch: %+v", res)
 	}
 	q0 := res.Quotas[0]
 	if q0.Percentage != 80 || q0.AvailableQuota != 40.5 || q0.MaxQuota != 50.0 ||
-		q0.NextRefillAtUnix != 1795010000 || q0.BannerText != "한도 안내 배너" || q0.SubtitleText != "잔여 80%" {
-		t.Fatalf("Quota 항목 디코딩 불일치: %+v", q0)
+		q0.NextRefillAtUnix != 1795010000 || q0.BannerText != "Quota notice banner" || q0.SubtitleText != "80% remaining" {
+		t.Fatalf("quota entry decode mismatch: %+v", q0)
 	}
 }
 

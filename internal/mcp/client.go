@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// newDaemonUnixHTTPClient는 로컬 데몬 Unix 소켓 SSE 구독용 공용 HTTP 클라이언트를 생성한다.
+// newDaemonUnixHTTPClient creates a shared HTTP client for subscribing to the local daemon's Unix socket SSE stream.
 func newDaemonUnixHTTPClient(sockPath string) *http.Client {
 	dialer := &net.Dialer{Timeout: 2 * time.Second}
 	transport := &http.Transport{

@@ -3,16 +3,9 @@ package daemon
 import (
 	"context"
 	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"strings"
-	"sync"
-	"sync/atomic"
-	"time"
-
 	"github.com/sam/gemini-remote-linux/internal/auth"
 	"github.com/sam/gemini-remote-linux/internal/config"
+	"github.com/sam/gemini-remote-linux/internal/live"
 	"github.com/sam/gemini-remote-linux/internal/localapi"
 	"github.com/sam/gemini-remote-linux/internal/mcp"
 	"github.com/sam/gemini-remote-linux/internal/proto"
@@ -20,20 +13,63 @@ import (
 	"github.com/sam/gemini-remote-linux/internal/robin"
 	"github.com/sam/gemini-remote-linux/internal/scotty"
 	"github.com/sam/gemini-remote-linux/internal/tools"
+	"sync"
+	"sync/atomic"
+	"time"
 )
 
-// Daemon은 RegisterDevice, 주기적 ReportClientPresence, Punctual WakeUp 수신, ExecuteRemoteTools 스트림을 총괄한다.
+func New(cfg *config.Config, authMgr *auth.Manager) *Daemon {
+	uploader := scotty.NewUploader()
+	mcpReg := mcp.NewRegistry(cfg)
+	executor := tools.NewExecutor(cfg, authMgr, uploader, mcpReg)
+	robinCli := robin.NewClient(cfg, authMgr, executor, mcpReg)
+	watcher := punctual.NewWatcher(authMgr, cfg.DeviceID)
+	d := &Daemon{
+		cfg:            cfg,
+		authMgr:        authMgr,
+		executor:       executor,
+		mcpReg:         mcpReg,
+		robinCli:       robinCli,
+		live:           live.NewStore(),
+		watcher:        watcher,
+		sessionRunner:  robinCli.ExecuteRemoteToolsSessionWithHooks,
+		activeSessions: make(map[string]*sessionEntry),
+		lastHintProbe:  make(map[string]time.Time),
+		subscribers:    make(map[chan robin.ToolExecEvent]struct{}),
+	}
+	executor.ComputerUse().SetLiveInfo(d.live.Info)
+	executor.ComputerUse().SetOnChange(d.computerUseChanged)
+	executor.SetOnFoldersChanged(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if _, err := robinCli.RegisterDevice(ctx); err != nil {
+			fmt.Printf("[daemon] RegisterDevice warning after folder change: %v\n", err)
+		} else {
+			d.markSynced()
+			fmt.Printf("[daemon] Registered connected folder changes with server (%d)\n", len(cfg.CloneConnectedFolders()))
+		}
+		d.notifyStatusChanged("folders_changed")
+	})
+	watcher.SetOnConnectionChange(func(connected bool) {
+		d.notifyStatusChanged("punctual_connection")
+	})
+	return d
+}
+
+// Daemon coordinates RegisterDevice, periodic ReportClientPresence, Punctual WakeUp handling, and ExecuteRemoteTools streams.
 type Daemon struct {
 	cfg           *config.Config
 	authMgr       *auth.Manager
 	executor      *tools.Executor
 	mcpReg        *mcp.Registry
 	robinCli      *robin.Client
+	live          *live.Store
 	watcher       *punctual.Watcher
+	apiSrv        *localapi.Server
 	sessionRunner func(ctx context.Context, routingKey, routingToken string, hooks robin.SessionHooks) error
 	closeOnce     sync.Once
 
-	// 테스트 주입용 원격 RPC/재시도 훅 (nil이면 기본 robinCli·백오프 사용)
+	// Remote RPC and retry hooks for test injection (nil uses default robinCli and backoff).
 	registerDeviceFn     func(ctx context.Context) (*proto.RegisterDeviceResult, error)
 	unregisterDeviceFn   func(ctx context.Context) error
 	reportPresenceFn     func(ctx context.Context) error
@@ -46,6 +82,10 @@ type Daemon struct {
 
 	initialRegistering  atomic.Bool
 	periodicRegInFlight atomic.Bool
+
+	// showQuickBar opens the quick bar window; nil in tests before Serve.
+	showQuickBar func()
+	screenBusy   atomic.Bool
 
 	cfgMu          sync.RWMutex
 	serveCtxMu     sync.RWMutex
@@ -96,46 +136,11 @@ func (e *sessionEntry) stopHintWatchdogLocked() {
 	e.hintWatchdogActive = false
 }
 
-func New(cfg *config.Config, authMgr *auth.Manager) *Daemon {
-	uploader := scotty.NewUploader()
-	mcpReg := mcp.NewRegistry(cfg)
-	executor := tools.NewExecutor(cfg, authMgr, uploader, mcpReg)
-	robinCli := robin.NewClient(cfg, authMgr, executor, mcpReg)
-	watcher := punctual.NewWatcher(authMgr, cfg.DeviceID)
-	d := &Daemon{
-		cfg:            cfg,
-		authMgr:        authMgr,
-		executor:       executor,
-		mcpReg:         mcpReg,
-		robinCli:       robinCli,
-		watcher:        watcher,
-		sessionRunner:  robinCli.ExecuteRemoteToolsSessionWithHooks,
-		activeSessions: make(map[string]*sessionEntry),
-		lastHintProbe:  make(map[string]time.Time),
-		subscribers:    make(map[chan robin.ToolExecEvent]struct{}),
-	}
-	executor.SetOnFoldersChanged(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		if _, err := robinCli.RegisterDevice(ctx); err != nil {
-			fmt.Printf("[daemon] 폴더 변경 후 RegisterDevice 경고: %v\n", err)
-		} else {
-			d.markSynced()
-			fmt.Printf("[daemon] 연결 폴더 변경사항 서버 등록 완료 (%d개)\n", len(cfg.CloneConnectedFolders()))
-		}
-		d.notifyStatusChanged("folders_changed")
-	})
-	watcher.SetOnConnectionChange(func(connected bool) {
-		d.notifyStatusChanged("punctual_connection")
-	})
-	return d
-}
-
 func (d *Daemon) RobinClient() *robin.Client {
 	return d.robinCli
 }
 
-// Close는 데몬이 소유한 도구 실행기와 MCP 레지스트리 리소스를 멱등하게 정리한다.
+// Close idempotently releases the tool executor and MCP registry resources owned by the daemon.
 func (d *Daemon) Close() {
 	if d == nil {
 		return
@@ -224,7 +229,7 @@ func (d *Daemon) registerWithBackoff(ctx context.Context) {
 			if res != nil {
 				surface = res.TargetSurface
 			}
-			fmt.Printf("[daemon] 기기 등록 완료 (surface=%d)\n", surface)
+			fmt.Printf("[daemon] Device registered (surface=%d)\n", surface)
 			_ = d.doReportPresence(ctx)
 			d.notifyStatusChanged("register_sync")
 			return
@@ -239,7 +244,7 @@ func (d *Daemon) registerWithBackoff(ctx context.Context) {
 		}
 		delay := delays[delayIdx]
 		attempt++
-		fmt.Printf("[daemon] 초기 RegisterDevice 실패 (%v), %v 후 재시도...\n", err, delay)
+		fmt.Printf("[daemon] Initial RegisterDevice failed (%v), retrying in %v...\n", err, delay)
 		select {
 		case <-ctx.Done():
 			return
@@ -264,7 +269,7 @@ func (d *Daemon) runPresenceLoop(ctx context.Context) {
 				continue
 			}
 			if err := d.doReportPresence(ctx); err != nil && ctx.Err() == nil {
-				fmt.Printf("[daemon] ReportClientPresence 경고: %v\n", err)
+				fmt.Printf("[daemon] ReportClientPresence warning: %v\n", err)
 			}
 		}
 	}
@@ -287,7 +292,7 @@ func (d *Daemon) runPeriodicRegisterOnce(ctx context.Context) {
 
 	if _, err := d.doRegisterDevice(ctx); err != nil {
 		if ctx.Err() == nil {
-			fmt.Printf("[daemon] 주기적 RegisterDevice 경고: %v\n", err)
+			fmt.Printf("[daemon] Periodic RegisterDevice warning: %v\n", err)
 		}
 		return
 	}
@@ -314,37 +319,44 @@ func (d *Daemon) startPeriodicLoops(ctx context.Context) {
 	go d.runRegisterLoop(ctx)
 }
 
-// Serve는 데몬 메인 루프를 실행한다.
+// Serve runs the daemon main loop.
 func (d *Daemon) Serve(ctx context.Context) error {
 	defer d.Close()
 	d.setServeCtx(ctx)
 	defer d.setServeCtx(nil)
-	fmt.Printf("[daemon] 리눅스 원격 제어 데몬 시작\n")
+	d.showQuickBar = launchQuickBar
+	fmt.Printf("[daemon] Starting Linux remote control daemon\n")
 
-	// 오프라인·초기 네트워크 장애 시에도 로컬 UI 연결이 유지되도록 로컬 IPC 소켓 서버를 먼저 기동한다.
+	// Start the local IPC socket server first so the local UI stays connected even offline or during initial network failures.
 	if sockPath, err := config.SocketPath(); err == nil {
 		apiSrv := localapi.NewServer(d.cfg, d.robinCli, sockPath)
 		apiSrv.SetRemoteController(d)
+		if d.executor != nil {
+			apiSrv.SetInspector(d.executor.Tasks(), d.executor.Goals(), d.executor.Diffs())
+		}
+		d.cfgMu.Lock()
+		d.apiSrv = apiSrv
+		d.cfgMu.Unlock()
 		go func() {
 			if err := apiSrv.Serve(ctx); err != nil && ctx.Err() == nil {
-				fmt.Printf("[daemon] 로컬 IPC 서버 경고: %v\n", err)
+				fmt.Printf("[daemon] Local IPC server warning: %v\n", err)
 			}
 		}()
 	} else {
-		fmt.Printf("[daemon] 로컬 소켓 경로 확인 실패: %v\n", err)
+		fmt.Printf("[daemon] Failed to resolve local socket path: %v\n", err)
 	}
 
 	if d.cfg.IsRemoteEnabled() {
 		d.initialRegistering.Store(true)
 		go d.registerWithBackoff(ctx)
 	} else {
-		fmt.Printf("[daemon] 원격 제어 비활성화 상태로 시작 (기기 등록 대기)\n")
+		fmt.Printf("[daemon] Starting with remote control disabled (waiting for device registration)\n")
 	}
 
-	// 주기적 Presence 보고 및 재등록 루프 (서로 블로킹하지 않도록 독립 고루틴으로 실행)
+	// Periodic presence reporting and re-registration loops (run in separate goroutines so they don't block each other).
 	d.startPeriodicLoops(ctx)
 
-	// Punctual WebChannel 실시간 감시 루프
+	// Punctual WebChannel real-time watcher loop.
 	return d.watcher.Run(ctx, d.handleWakeUpEvent)
 }
 
@@ -369,9 +381,9 @@ func (d *Daemon) handleWakeUpEvent(ctx context.Context, ev *proto.WakeUpEvent) {
 		}
 	}
 	if ev.ScheduledTaskName != "" {
-		fmt.Printf("[daemon] 예약 작업 완료 알림 수신: %s\n", ev.ScheduledTaskName)
+		fmt.Printf("[daemon] Received scheduled task completion notification: %s\n", ev.ScheduledTaskName)
 		notifyDesktop(
-			localizeDaemonText(d.cfg, "Gemini 예약 작업", "Gemini: запланированная задача", "Gemini Scheduled Task"),
+			localizeDaemonText(d.cfg, "Gemini Scheduled Task", "Gemini: запланированная задача", "Gemini Scheduled Task"),
 			ev.ScheduledTaskName,
 		)
 		d.notifyStatusChanged("scheduled_task:" + ev.ScheduledTaskName)
@@ -382,7 +394,9 @@ func (d *Daemon) handleWakeUpEvent(ctx context.Context, ev *proto.WakeUpEvent) {
 	if ev.SessionRoutingKey == "" {
 		return
 	}
+	d.cfgMu.RLock()
 	enabled := d.cfg.IsRemoteEnabled()
+	d.cfgMu.RUnlock()
 	if !enabled {
 		return
 	}
@@ -392,7 +406,7 @@ func (d *Daemon) handleWakeUpEvent(ctx context.Context, ev *proto.WakeUpEvent) {
 			return
 		}
 		defer d.releaseSession(ev.SessionRoutingKey, entry.id)
-		fmt.Printf("[daemon] ClientSync 대화방 힌트로 세션 복구 시도 (routing_key=%s, seq=%d)\n", ev.SessionRoutingKey, entry.id)
+		fmt.Printf("[daemon] Attempting session recovery from ClientSync conversation hint (routing_key=%s, seq=%d)\n", ev.SessionRoutingKey, entry.id)
 		d.runSessionLoop(ctx, sessionCtx, ev.SessionRoutingKey, entry, "", false)
 		return
 	}
@@ -402,7 +416,7 @@ func (d *Daemon) handleWakeUpEvent(ctx context.Context, ev *proto.WakeUpEvent) {
 		return
 	}
 	defer d.releaseSession(ev.SessionRoutingKey, entry.id)
-	fmt.Printf("[daemon] WakeUp 수신 -> 원격 도구 세션 시작 (routing_key=%s, seq=%d)\n", ev.SessionRoutingKey, entry.id)
+	fmt.Printf("[daemon] WakeUp received -> starting remote tool session (routing_key=%s, seq=%d)\n", ev.SessionRoutingKey, entry.id)
 	d.runSessionLoop(ctx, sessionCtx, ev.SessionRoutingKey, entry, ev.RoutingToken, false)
 }
 
@@ -420,441 +434,4 @@ func (d *Daemon) getServeCtx() context.Context {
 		return ctx
 	}
 	return context.Background()
-}
-
-// EnsureProactiveSession은 로컬 기기 대상 ProcessQuery 실행 시 Punctual WakeUp을 기다리지 않고
-// 해당 대화방의 ExecuteRemoteTools 스트림을 선제적으로 열어 둔다.
-func (d *Daemon) EnsureProactiveSession(routingKey string) bool {
-	routingKey = strings.TrimSpace(routingKey)
-	if routingKey == "" {
-		return false
-	}
-	if !d.cfg.IsRemoteEnabled() {
-		return false
-	}
-	parentCtx := d.getServeCtx()
-	if parentCtx.Err() != nil {
-		return false
-	}
-
-	d.sessionMu.Lock()
-	if prev, exists := d.activeSessions[routingKey]; exists && prev != nil {
-		// 이미 연결·유지 중인 세션이 있으면 재사용하되, 유휴 상태일 때는 유령 스트림 복구 워치독을 걸어 둔다.
-		if prev.isIdle && !prev.inToolCall {
-			d.armIdleHintWatchdogLocked(routingKey, prev)
-		}
-		d.sessionMu.Unlock()
-		return true
-	}
-	seq := d.sessionSeq.Add(1)
-	sessionCtx, cancel := context.WithCancel(parentCtx)
-	entry := &sessionEntry{
-		id:        seq,
-		cancel:    cancel,
-		refreshCh: make(chan struct{}, 1),
-		startedAt: time.Now(),
-		proactive: true,
-	}
-	d.activeSessions[routingKey] = entry
-	d.sessionMu.Unlock()
-
-	go func() {
-		defer d.releaseSession(routingKey, entry.id)
-		fmt.Printf("[daemon] 로컬 세션 선제 연결 시작 (routing_key=%s, seq=%d)\n", routingKey, entry.id)
-		d.runSessionLoop(parentCtx, sessionCtx, routingKey, entry, "", true)
-	}()
-	return true
-}
-
-func (d *Daemon) runSessionLoop(parentCtx, sessionCtx context.Context, routingKey string, entry *sessionEntry, initialToken string, proactive bool) {
-	hooks := robin.SessionHooks{
-		Proactive: proactive,
-		OnToolCallStart: func() {
-			d.sessionMu.Lock()
-			if !entry.hadToolCall {
-				// 초기 핸드셰이크 중 보류된 동일 턴 WakeUp은 첫 도구 호출 시작으로 이미 처리되었으므로 소거한다.
-				entry.pendingWakeUp = false
-				entry.pendingToken = ""
-			}
-			entry.activitySeq++
-			entry.hadToolCall = true
-			entry.inToolCall = true
-			entry.turnActive = true
-			entry.isIdle = false
-			entry.idleSince = time.Time{}
-			entry.stopHintWatchdogLocked()
-			d.sessionMu.Unlock()
-		},
-		OnToolCallEnd: func() {
-			d.sessionMu.Lock()
-			entry.inToolCall = false
-			d.sessionMu.Unlock()
-		},
-		OnIdle: func(idle bool) {
-			d.sessionMu.Lock()
-			entry.isIdle = idle
-			if idle {
-				entry.turnActive = false
-				entry.idleSince = time.Now()
-			} else {
-				entry.idleSince = time.Time{}
-				entry.stopHintWatchdogLocked()
-			}
-			d.sessionMu.Unlock()
-		},
-		OnToolEvent: func(ev robin.ToolExecEvent) {
-			d.recordToolEvent(ev)
-		},
-		RefreshCh: entry.refreshCh,
-	}
-
-	currentToken := initialToken
-	for {
-		err := d.runSession(sessionCtx, routingKey, currentToken, hooks)
-		d.sessionMu.Lock()
-		hadToolCall := entry.hadToolCall
-		resumePending := entry.pendingWakeUp && parentCtx.Err() == nil && sessionCtx.Err() == nil
-		nextToken := entry.pendingToken
-		if resumePending {
-			entry.pendingWakeUp = false
-			entry.pendingToken = ""
-			entry.startedAt = time.Now()
-			if nextToken != "" {
-				entry.routingToken = nextToken
-			}
-		}
-		d.sessionMu.Unlock()
-
-		if err != nil {
-			if currentToken == "" && !hadToolCall {
-				fmt.Printf("[daemon] 대화방 힌트 세션 종료 (routing_key=%s): %v\n", routingKey, err)
-			} else {
-				fmt.Printf("[daemon] 원격 도구 세션 오류 (routing_key=%s): %v\n", routingKey, err)
-			}
-		}
-		if !resumePending {
-			if hadToolCall {
-				if err != nil {
-					notifyDesktop(
-						localizeDaemonText(d.cfg, "Gemini 원격 작업 오류", "Gemini: ошибка удалённой задачи", "Gemini Remote Task Error"),
-						localizeDaemonText(d.cfg, "원격 도구 실행 중 오류가 발생했습니다.", "Произошла ошибка при выполнении удалённого инструмента.", "An error occurred while executing a remote tool."),
-					)
-				} else {
-					notifyDesktop(
-						localizeDaemonText(d.cfg, "Gemini 원격 작업 완료", "Gemini: удалённая задача завершена", "Gemini Remote Task Completed"),
-						localizeDaemonText(d.cfg, "원격 도구 실행이 완료되었습니다.", "Выполнение удалённого инструмента завершено.", "Remote tool execution completed."),
-					)
-				}
-				d.notifyStatusChanged("conversations_updated")
-			}
-			return
-		}
-		fmt.Printf("[daemon] 보류된 후속 WakeUp 승계 실행 (routing_key=%s, seq=%d)\n", routingKey, entry.id)
-		currentToken = nextToken
-	}
-}
-
-func localizeDaemonText(cfg *config.Config, ko, ru, en string) string {
-	loc := ""
-	if cfg != nil {
-		loc = strings.TrimSpace(cfg.Locale)
-	}
-	if loc == "" {
-		for _, k := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
-			if v := strings.TrimSpace(os.Getenv(k)); v != "" && !strings.EqualFold(v, "C") && !strings.EqualFold(v, "POSIX") {
-				loc = v
-				break
-			}
-		}
-	}
-	lower := strings.ToLower(loc)
-	switch {
-	case strings.HasPrefix(lower, "ru"):
-		return ru
-	case strings.HasPrefix(lower, "ko"):
-		return ko
-	default:
-		return en
-	}
-}
-
-// notifyDesktop은 notify-send가 설치된 리눅스 데스크톱 환경에 비동기 알림을 표시한다.
-func notifyDesktop(title, body string) {
-	if os.Getenv("GEMINI_DISABLE_NOTIFICATIONS") == "1" {
-		return
-	}
-	bin, err := exec.LookPath("notify-send")
-	if err != nil {
-		return
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = exec.CommandContext(ctx, bin, "--app-name=Gemini", title, body).Run()
-	}()
-}
-
-const (
-	defaultHintRecoveryDelay    = 2 * time.Second
-	defaultHintRecoveryMinIdle  = 5 * time.Second
-	defaultHintRecoveryCooldown = 30 * time.Second
-)
-
-func (d *Daemon) getHintRecoveryDelay() time.Duration {
-	if d.hintRecoveryDelay > 0 {
-		return d.hintRecoveryDelay
-	}
-	return defaultHintRecoveryDelay
-}
-
-func (d *Daemon) getHintRecoveryMinIdle() time.Duration {
-	if d.hintRecoveryMinIdle > 0 {
-		return d.hintRecoveryMinIdle
-	}
-	return defaultHintRecoveryMinIdle
-}
-
-func (d *Daemon) getHintRecoveryCooldown() time.Duration {
-	if d.hintRecoveryCooldown > 0 {
-		return d.hintRecoveryCooldown
-	}
-	return defaultHintRecoveryCooldown
-}
-
-// armIdleHintWatchdogLocked는 유휴 상태 세션에서 ClientSync 대화방 힌트가 도착했을 때,
-// 짧은 유예 시간 내에 도구 호출이 전혀 오지 않으면 유령 스트림으로 간주해 정상 갱신을 요청한다.
-func (d *Daemon) armIdleHintWatchdogLocked(routingKey string, entry *sessionEntry) {
-	if entry == nil || !entry.isIdle || entry.inToolCall || entry.refreshCh == nil {
-		return
-	}
-	if entry.hintWatchdogActive {
-		return
-	}
-	now := time.Now()
-	if !entry.idleSince.IsZero() && now.Sub(entry.idleSince) < d.getHintRecoveryMinIdle() {
-		return
-	}
-	if !entry.lastHintRecoveryAt.IsZero() && now.Sub(entry.lastHintRecoveryAt) < d.getHintRecoveryCooldown() {
-		return
-	}
-
-	delay := d.getHintRecoveryDelay()
-	snapshotSeq := entry.activitySeq
-	entryID := entry.id
-	entry.hintWatchdogActive = true
-	entry.hintWatchdogTimer = time.AfterFunc(delay, func() {
-		d.sessionMu.Lock()
-		cur, exists := d.activeSessions[routingKey]
-		if !exists || cur == nil || cur.id != entryID {
-			d.sessionMu.Unlock()
-			return
-		}
-		cur.hintWatchdogActive = false
-		cur.hintWatchdogTimer = nil
-		if !cur.isIdle || cur.inToolCall || cur.activitySeq != snapshotSeq {
-			d.sessionMu.Unlock()
-			return
-		}
-		cur.lastHintRecoveryAt = time.Now()
-		refreshCh := cur.refreshCh
-		d.sessionMu.Unlock()
-
-		fmt.Printf("[daemon] 유휴 스트림에서 ClientSync 힌트 후 %v 무응답 -> 스트림 갱신 요청 (routing_key=%s, seq=%d)\n", delay, routingKey, entryID)
-		select {
-		case refreshCh <- struct{}{}:
-		default:
-		}
-	})
-}
-
-func (d *Daemon) tryStartSessionFromHint(parent context.Context, routingKey string) (context.Context, *sessionEntry, bool) {
-	d.sessionMu.Lock()
-	defer d.sessionMu.Unlock()
-	if prev, exists := d.activeSessions[routingKey]; exists && prev != nil {
-		d.armIdleHintWatchdogLocked(routingKey, prev)
-		return nil, nil, false
-	}
-	now := time.Now()
-	if len(d.lastHintProbe) > 64 {
-		for k, ts := range d.lastHintProbe {
-			if now.Sub(ts) > time.Minute {
-				delete(d.lastHintProbe, k)
-			}
-		}
-	}
-	if last, ok := d.lastHintProbe[routingKey]; ok && now.Sub(last) < 3*time.Second {
-		return nil, nil, false
-	}
-	d.lastHintProbe[routingKey] = now
-	seq := d.sessionSeq.Add(1)
-	sessionCtx, cancel := context.WithCancel(parent)
-	entry := &sessionEntry{
-		id:        seq,
-		cancel:    cancel,
-		refreshCh: make(chan struct{}, 1),
-		startedAt: time.Now(),
-	}
-	d.activeSessions[routingKey] = entry
-	return sessionCtx, entry, true
-}
-
-func (d *Daemon) acquireWakeUpSession(parent context.Context, routingKey, routingToken string) (context.Context, *sessionEntry, bool) {
-	d.sessionMu.Lock()
-	defer d.sessionMu.Unlock()
-	if prev, exists := d.activeSessions[routingKey]; exists && prev != nil {
-		// 멀티턴 유휴 대기 중이거나 15초 이상 응답 없는 무토큰 세션일 때만 기존 세션을 교체한다.
-		// 초기 핸드셰이크/도구 실행 중인 세션을 덮어쓰면 서버가 첫 스트림으로 보낸 첫 턴 도구 호출이 유실된다.
-		shouldReplace := prev.isIdle || (!prev.inToolCall && !prev.hadToolCall && prev.routingToken == "" && routingToken != "" && time.Since(prev.startedAt) >= 15*time.Second)
-		if !shouldReplace {
-			prev.pendingWakeUp = true
-			if routingToken != "" {
-				prev.pendingToken = routingToken
-			}
-			fmt.Printf("[daemon] 활성/핸드셰이크 세션 보호 -> 후속 WakeUp 보류 (routing_key=%s, seq=%d, idle=%v)\n", routingKey, prev.id, prev.isIdle)
-			return nil, nil, false
-		}
-		fmt.Printf("[daemon] 유휴 대기 스트림 교체 -> 새 WakeUp 세션 시작 (routing_key=%s, prev_seq=%d)\n", routingKey, prev.id)
-		prev.stopHintWatchdogLocked()
-		prev.cancel()
-	}
-	seq := d.sessionSeq.Add(1)
-	sessionCtx, cancel := context.WithCancel(parent)
-	entry := &sessionEntry{
-		id:           seq,
-		cancel:       cancel,
-		refreshCh:    make(chan struct{}, 1),
-		startedAt:    time.Now(),
-		routingToken: routingToken,
-	}
-	d.activeSessions[routingKey] = entry
-	return sessionCtx, entry, true
-}
-
-func (d *Daemon) releaseSession(routingKey string, seq uint64) {
-	released := false
-	d.sessionMu.Lock()
-	if cur, exists := d.activeSessions[routingKey]; exists && cur.id == seq {
-		cur.stopHintWatchdogLocked()
-		cur.cancel()
-		delete(d.activeSessions, routingKey)
-		released = true
-	}
-	d.sessionMu.Unlock()
-	if released {
-		d.recordToolEvent(robin.ToolExecEvent{
-			SessionID:     routingKey,
-			ToolName:      "remote_session",
-			Phase:         "session_ended",
-			TimestampUnix: time.Now().Unix(),
-		})
-	}
-}
-
-// escapeSystemdQuotedValue는 systemd 유닛의 큰따옴표("...") 값 내부에서
-// 백슬래시(\), 큰따옴표("), 지정자(%), 개행 문자를 안전하게 이스케이프한다.
-func escapeSystemdQuotedValue(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '\\':
-			b.WriteString(`\\`)
-		case '"':
-			b.WriteString(`\"`)
-		case '%':
-			b.WriteString(`%%`)
-		case '\r', '\n':
-			// 유닛 파일 줄바꿈 인젝션 방지
-		default:
-			b.WriteByte(s[i])
-		}
-	}
-	return b.String()
-}
-
-func systemdUnitName() string {
-	if p := config.ActiveProfile(); p != "" {
-		return fmt.Sprintf("gemini-remote-%s.service", p)
-	}
-	return "gemini-remote.service"
-}
-
-func renderSystemdUserServiceUnit(exePath, pathEnv string) string {
-	profile := config.ActiveProfile()
-	desc := "Gemini Remote Control Daemon for Linux (macOS Gemini.app compatible)"
-	profileEnv := ""
-	if profile != "" {
-		desc = fmt.Sprintf("Gemini Remote Control Daemon for Linux (profile: %s)", profile)
-		profileEnv = fmt.Sprintf("Environment=\"GEMINI_REMOTE_PROFILE=%s\"\n", escapeSystemdQuotedValue(profile))
-	}
-	return fmt.Sprintf(`[Unit]
-Description=%s
-After=network-online.target graphical-session.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-ExecStart="%s" serve
-Restart=always
-RestartSec=5
-Environment="PATH=%s"
-%s
-[Install]
-WantedBy=default.target
-`, desc, escapeSystemdQuotedValue(exePath), escapeSystemdQuotedValue(pathEnv), profileEnv)
-}
-
-// InstallSystemdUserService는 ~/.config/systemd/user/gemini-remote[-<profile>].service 유닛을 생성하고 활성화한다.
-func InstallSystemdUserService() (string, error) {
-	exePath, err := os.Executable()
-	if err != nil {
-		return "", err
-	}
-	exePath, err = filepath.EvalSymlinks(exePath)
-	if err != nil {
-		return "", err
-	}
-
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	unitDir := filepath.Join(home, ".config", "systemd", "user")
-	if err := os.MkdirAll(unitDir, 0o755); err != nil {
-		return "", err
-	}
-	unitName := systemdUnitName()
-	unitPath := filepath.Join(unitDir, unitName)
-
-	unitContent := renderSystemdUserServiceUnit(exePath, os.Getenv("PATH"))
-
-	if err := os.WriteFile(unitPath, []byte(unitContent), 0o644); err != nil {
-		return "", err
-	}
-
-	_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
-	if out, err := exec.Command("systemctl", "--user", "enable", "--now", unitName).CombinedOutput(); err != nil {
-		return unitPath, fmt.Errorf("유닛 파일 생성 완료(%s), systemctl 활성화 경고: %v (%s)", unitPath, err, string(out))
-	}
-	return unitPath, nil
-}
-
-// UninstallSystemdUserService는 systemd 사용자 서비스를 중지하고 제거한다.
-func UninstallSystemdUserService() error {
-	unitName := systemdUnitName()
-	_ = exec.Command("systemctl", "--user", "disable", "--now", unitName).Run()
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return err
-	}
-	unitPath := filepath.Join(home, ".config", "systemd", "user", unitName)
-	_ = os.Remove(unitPath)
-	_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
-	return nil
-}
-
-// StatusSystemdUserService는 systemd 사용자 서비스 상태를 반환한다.
-func StatusSystemdUserService() (string, error) {
-	out, err := exec.Command("systemctl", "--user", "status", "--no-pager", systemdUnitName()).CombinedOutput()
-	return string(out), err
 }

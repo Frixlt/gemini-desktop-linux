@@ -35,7 +35,7 @@ const (
 	PathDeleteImport             = "/assistant.mobile.robin.RobinService/DeleteImport"
 )
 
-// ListGeminiNotebooks는 서버에 저장된 사용자의 Gemini 노트북 목록을 조회한다.
+// ListGeminiNotebooks retrieves the user's Gemini notebooks stored on the server.
 func (c *Client) ListGeminiNotebooks(ctx context.Context) ([]proto.RemoteNotebook, error) {
 	reqBytes := proto.EncodeListGeminiNotebooksRequest(c.buildChatMetadata())
 	respBytes, err := c.invokeUnary(ctx, PathListGeminiNotebooks, reqBytes)
@@ -45,7 +45,7 @@ func (c *Client) ListGeminiNotebooks(ctx context.Context) ([]proto.RemoteNoteboo
 	return proto.DecodeListGeminiNotebooksResponse(respBytes)
 }
 
-// CreateGbhNotebook은 서버에 새 Gemini 노트북 생성을 시도한다.
+// CreateGbhNotebook attempts to create a new Gemini notebook on the server.
 func (c *Client) CreateGbhNotebook(ctx context.Context, title string) (*proto.RemoteNotebook, error) {
 	reqBytes := proto.EncodeCreateGbhNotebookRequest(c.buildChatMetadata(), title)
 	respBytes, err := c.invokeUnary(ctx, PathCreateGbhNotebook, reqBytes)
@@ -55,7 +55,7 @@ func (c *Client) CreateGbhNotebook(ctx context.Context, title string) (*proto.Re
 	return proto.DecodeCreateGbhNotebookResponse(respBytes)
 }
 
-// ListRemySchedules는 서버에 등록된 예약 작업 목록을 조회한다.
+// ListRemySchedules retrieves the scheduled tasks registered on the server.
 func (c *Client) ListRemySchedules(ctx context.Context) ([]proto.RemoteSchedule, error) {
 	reqBytes := proto.EncodeListRemySchedulesRequest(c.buildChatMetadata())
 	respBytes, err := c.invokeUnary(ctx, PathListRemySchedules, reqBytes)
@@ -65,7 +65,7 @@ func (c *Client) ListRemySchedules(ctx context.Context) ([]proto.RemoteSchedule,
 	return proto.DecodeListRemySchedulesResponse(respBytes)
 }
 
-// ListRecommendedSchedules는 서버가 제안하는 추천 예약 작업 목록을 조회한다.
+// ListRecommendedSchedules retrieves recommended scheduled task templates suggested by the server.
 func (c *Client) ListRecommendedSchedules(ctx context.Context) ([]proto.RecommendedSchedule, error) {
 	reqBytes := proto.EncodeListRecommendedSchedulesRequest(c.buildChatMetadata())
 	respBytes, err := c.invokeUnary(ctx, PathListRecommendedSchedules, reqBytes)
@@ -75,28 +75,28 @@ func (c *Client) ListRecommendedSchedules(ctx context.Context) ([]proto.Recommen
 	return proto.DecodeListRecommendedSchedulesResponse(respBytes)
 }
 
-// DeleteRemySchedule은 서버 예약 작업을 삭제한다.
+// DeleteRemySchedule deletes a server scheduled task.
 func (c *Client) DeleteRemySchedule(ctx context.Context, scheduleID string) error {
 	reqBytes := proto.EncodeDeleteRemyScheduleRequest(c.buildChatMetadata(), scheduleID)
 	_, err := c.invokeUnary(ctx, PathDeleteRemySchedule, reqBytes)
 	return err
 }
 
-// ExecuteRemySchedule은 서버 예약 작업을 즉시 실행한다.
+// ExecuteRemySchedule executes a server scheduled task immediately.
 func (c *Client) ExecuteRemySchedule(ctx context.Context, scheduleID string) error {
 	reqBytes := proto.EncodeExecuteRemyScheduleRequest(c.buildChatMetadata(), scheduleID)
 	_, err := c.invokeUnary(ctx, PathExecuteRemySchedule, reqBytes)
 	return err
 }
 
-// AddRecommendedSchedule은 추천 예약 템플릿을 내 예약 작업으로 추가한다.
+// AddRecommendedSchedule adds a recommended schedule template as a user scheduled task.
 func (c *Client) AddRecommendedSchedule(ctx context.Context, templateID string) error {
 	reqBytes := proto.EncodeAddRecommendedScheduleRequest(c.buildChatMetadata(), templateID)
 	_, err := c.invokeUnary(ctx, PathAddRecommendedSchedule, reqBytes)
 	return err
 }
 
-// ListGeminiAppArtifacts는 서버의 문서(Canvas)와 미디어(이미지) 아티팩트를 병렬로 조회해 병합한다.
+// ListGeminiAppArtifacts fetches document (Canvas) and media (image) artifacts in parallel and merges them.
 func (c *Client) ListGeminiAppArtifacts(ctx context.Context, pageSize int32) ([]proto.AppArtifact, error) {
 	if pageSize <= 0 {
 		pageSize = 24
@@ -144,7 +144,7 @@ func (c *Client) ListGeminiAppArtifacts(ctx context.Context, pageSize int32) ([]
 	return merged, nil
 }
 
-// dedupAppArtifacts는 문서·미디어 아티팩트 병합 시 동일 아티팩트 중복을 제거한다.
+// dedupAppArtifacts removes duplicate artifacts when merging document and media artifacts.
 func dedupAppArtifacts(items []proto.AppArtifact) []proto.AppArtifact {
 	if len(items) <= 1 {
 		return items
@@ -195,7 +195,7 @@ func dedupAppArtifacts(items []proto.AppArtifact) []proto.AppArtifact {
 	return out
 }
 
-// ListGeminiMediaArtifacts는 서버 라이브러리에서 생성 이미지(미디어) 아티팩트만 조회한다.
+// ListGeminiMediaArtifacts retrieves only generated image (media) artifacts from the server library.
 func (c *Client) ListGeminiMediaArtifacts(ctx context.Context, pageSize int32) ([]proto.AppArtifact, error) {
 	if pageSize <= 0 {
 		pageSize = 60
@@ -212,7 +212,7 @@ func (c *Client) ListGeminiMediaArtifacts(ctx context.Context, pageSize int32) (
 	return dedupAppArtifacts(items), nil
 }
 
-// GetUsageInfo는 현재 계정의 사용량 한도 정보를 조회한다.
+// GetUsageInfo retrieves usage quota information for the current account.
 func (c *Client) GetUsageInfo(ctx context.Context) (*proto.UsageInfo, error) {
 	reqBytes := proto.EncodeGetUsageInfoRequest(c.buildChatMetadata())
 	respBytes, err := c.invokeUnary(ctx, PathGetUsageInfo, reqBytes)
@@ -222,7 +222,7 @@ func (c *Client) GetUsageInfo(ctx context.Context) (*proto.UsageInfo, error) {
 	return proto.DecodeGetUsageInfoResponse(respBytes)
 }
 
-// CreateSharedConversation은 대화방 공유 링크를 생성한다.
+// CreateSharedConversation creates a share link for a conversation.
 func (c *Client) CreateSharedConversation(ctx context.Context, conversationID, title string) (string, error) {
 	reqBytes := proto.EncodeCreateSharedConversationRequest(c.buildChatMetadata(), conversationID, title)
 	respBytes, err := c.invokeUnary(ctx, PathCreateSharedConversation, reqBytes)
@@ -232,21 +232,21 @@ func (c *Client) CreateSharedConversation(ctx context.Context, conversationID, t
 	return proto.DecodeCreateSharedConversationResponse(respBytes)
 }
 
-// WriteFeedback은 특정 모델 응답에 대한 좋아요/싫어요 피드백을 전송한다.
+// WriteFeedback submits thumbs-up/thumbs-down feedback for a model response.
 func (c *Client) WriteFeedback(ctx context.Context, conversationID, requestID, responseID string, positive bool, comment string) error {
 	reqBytes := proto.EncodeWriteFeedbackRequest(c.buildChatMetadata(), conversationID, requestID, responseID, positive, comment)
 	_, err := c.invokeUnary(ctx, PathWriteFeedback, reqBytes)
 	return err
 }
 
-// MarkConversationUnread는 대화방의 읽지 않음 상태를 서버에 반영 시도한다.
+// MarkConversationUnread attempts to mark a conversation as unread on the server.
 func (c *Client) MarkConversationUnread(ctx context.Context, conversationID string, unread bool) error {
 	reqBytes := proto.EncodeUpdateConversationUnreadRequest(c.buildChatMetadata(), conversationID, unread)
 	_, err := c.invokeUnary(ctx, PathUpdateConversation, reqBytes)
 	return err
 }
 
-// BranchConversation은 기존 대화의 특정 턴(requestID, responseID)에서 새 대화방으로 분기한다.
+// BranchConversation branches a new conversation from a specific turn (requestID, responseID) of an existing one.
 func (c *Client) BranchConversation(ctx context.Context, conversationID, requestID, responseID string) (*proto.ConversationSummary, error) {
 	reqBytes := proto.EncodeBranchConversationRequest(c.buildChatMetadata(), conversationID, requestID, responseID)
 	respBytes, err := c.invokeUnary(ctx, PathBranchConversation, reqBytes)
@@ -256,7 +256,7 @@ func (c *Client) BranchConversation(ctx context.Context, conversationID, request
 	return proto.DecodeBranchConversationResponse(respBytes)
 }
 
-// ListSkills는 서버에 등록된 사용자 스킬 목록을 조회한다.
+// ListSkills retrieves the user skills registered on the server.
 func (c *Client) ListSkills(ctx context.Context, includeContent bool, pageSize int32, pageToken string) (*proto.ListSkillsResult, error) {
 	if pageSize <= 0 {
 		pageSize = 50
@@ -269,7 +269,7 @@ func (c *Client) ListSkills(ctx context.Context, includeContent bool, pageSize i
 	return proto.DecodeListSkillsResponse(respBytes)
 }
 
-// SetSkillEnabled는 서버 스킬의 활성/비활성 상태를 전환한다.
+// SetSkillEnabled toggles a server skill between enabled and disabled.
 func (c *Client) SetSkillEnabled(ctx context.Context, skillID string, enabled bool) (*proto.RemoteSkill, error) {
 	reqBytes := proto.EncodeSetSkillEnabledRequest(c.buildChatMetadata(), skillID, enabled)
 	respBytes, err := c.invokeUnary(ctx, PathSetSkillEnabled, reqBytes)
@@ -279,7 +279,7 @@ func (c *Client) SetSkillEnabled(ctx context.Context, skillID string, enabled bo
 	return proto.DecodeSetSkillEnabledResponse(respBytes)
 }
 
-// CheckGeminiQuota는 CheckGeminiQuota RPC로 모델/액션별 실시간 잔여 쿼터를 조회한다.
+// CheckGeminiQuota queries real-time remaining quota per model/action via the CheckGeminiQuota RPC.
 func (c *Client) CheckGeminiQuota(ctx context.Context, contexts []proto.QuotaContext) (*proto.GeminiQuotaResult, error) {
 	reqBytes := proto.EncodeCheckGeminiQuotaRequest(c.buildChatMetadata(), contexts, time.Now().UnixMilli())
 	respBytes, err := c.invokeUnary(ctx, PathCheckGeminiQuota, reqBytes)
@@ -289,7 +289,7 @@ func (c *Client) CheckGeminiQuota(ctx context.Context, contexts []proto.QuotaCon
 	return proto.DecodeCheckGeminiQuotaResponse(respBytes)
 }
 
-// BatchPinConversations는 여러 대화방을 한 번에 고정하거나 고정 해제한다(1.153).
+// BatchPinConversations pins or unpins multiple conversations at once (1.153).
 func (c *Client) BatchPinConversations(ctx context.Context, conversationIDs []string, pinned bool) error {
 	cleaned := make([]string, 0, len(conversationIDs))
 	for _, id := range conversationIDs {
@@ -298,14 +298,14 @@ func (c *Client) BatchPinConversations(ctx context.Context, conversationIDs []st
 		}
 	}
 	if len(cleaned) == 0 {
-		return fmt.Errorf("고정할 conversation_id 목록이 비어 있습니다")
+		return fmt.Errorf("conversation_id list is empty")
 	}
 	reqBytes := proto.EncodeBatchPinConversationsRequest(c.buildChatMetadata(), cleaned, pinned)
 	_, err := c.invokeUnary(ctx, PathBatchPinConversations, reqBytes)
 	return err
 }
 
-// ListImports는 외부 AI 대화 가져오기 이력 목록을 조회한다(1.153).
+// ListImports retrieves the history of imported external AI conversations (1.153).
 func (c *Client) ListImports(ctx context.Context) ([]proto.ImportEntry, error) {
 	reqBytes := proto.EncodeListImportsRequest(c.buildChatMetadata())
 	respBytes, err := c.invokeUnary(ctx, PathListImports, reqBytes)
@@ -315,11 +315,11 @@ func (c *Client) ListImports(ctx context.Context) ([]proto.ImportEntry, error) {
 	return proto.DecodeListImportsResponse(respBytes)
 }
 
-// DeleteImport는 특정 외부 AI 가져오기 기록과 해당 대화를 삭제한다(1.153).
+// DeleteImport deletes a specific external AI import record and its conversation (1.153).
 func (c *Client) DeleteImport(ctx context.Context, importID string) error {
 	id := strings.TrimSpace(importID)
 	if id == "" {
-		return fmt.Errorf("삭제할 import_id가 필요합니다")
+		return fmt.Errorf("import_id is required")
 	}
 	reqBytes := proto.EncodeDeleteImportRequest(c.buildChatMetadata(), id)
 	_, err := c.invokeUnary(ctx, PathDeleteImport, reqBytes)
@@ -335,24 +335,24 @@ func isAllowedGoogleImageHost(host string) bool {
 
 func checkGoogleImageRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= 5 {
-		return fmt.Errorf("이미지 리다이렉트 횟수 초과")
+		return fmt.Errorf("image redirect limit exceeded")
 	}
 	if req.URL.Scheme != "https" || !isAllowedGoogleImageHost(req.URL.Hostname()) {
-		return fmt.Errorf("허용되지 않는 리다이렉트 대상입니다: %s", req.URL.Hostname())
+		return fmt.Errorf("disallowed redirect target: %s", req.URL.Hostname())
 	}
-	// 리다이렉트 요청에는 OAuth 토큰을 전파하지 않음
+	// Do not propagate the OAuth token to redirect requests.
 	req.Header.Del("Authorization")
 	return nil
 }
 
-// FetchRemoteImageBytes는 허용된 Google 이미지 호스트에서 썸네일 바이트를 안전하게 다운로드한다.
+// FetchRemoteImageBytes safely downloads thumbnail bytes from allowed Google image hosts.
 func (c *Client) FetchRemoteImageBytes(ctx context.Context, rawURL string) ([]byte, string, error) {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || parsed.Scheme != "https" {
-		return nil, "", fmt.Errorf("허용되지 않는 이미지 URL입니다")
+		return nil, "", fmt.Errorf("disallowed image URL")
 	}
 	if !isAllowedGoogleImageHost(parsed.Hostname()) {
-		return nil, "", fmt.Errorf("허용되지 않는 이미지 호스트입니다: %s", parsed.Hostname())
+		return nil, "", fmt.Errorf("disallowed image host: %s", parsed.Hostname())
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
@@ -368,7 +368,7 @@ func (c *Client) FetchRemoteImageBytes(ctx context.Context, rawURL string) ([]by
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, "", fmt.Errorf("이미지 다운로드 HTTP %d", resp.StatusCode)
+		return nil, "", fmt.Errorf("image download failed (HTTP %d)", resp.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
@@ -377,6 +377,51 @@ func (c *Client) FetchRemoteImageBytes(ctx context.Context, rawURL string) ([]by
 	ct := resp.Header.Get("Content-Type")
 	if ct == "" {
 		ct = "image/jpeg"
+	}
+	return data, ct, nil
+}
+
+func isAllowedGoogleFileHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	return isAllowedGoogleImageHost(h) ||
+		strings.HasSuffix(h, ".googleapis.com") ||
+		h == "drive.google.com" ||
+		h == "docs.google.com" ||
+		strings.HasSuffix(h, ".google.com")
+}
+
+// FetchRemoteFileBytes safely downloads model-attached files (e.g., PDFs) using the OAuth token and active proxy (up to 50MB).
+func (c *Client) FetchRemoteFileBytes(ctx context.Context, rawURL string) ([]byte, string, error) {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || parsed.Scheme != "https" {
+		return nil, "", fmt.Errorf("disallowed file URL")
+	}
+	if !isAllowedGoogleFileHost(parsed.Hostname()) {
+		return nil, "", fmt.Errorf("disallowed file host: %s", parsed.Hostname())
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return nil, "", err
+	}
+	if token, terr := c.authMgr.AccessToken(ctx); terr == nil && token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := c.getImageClient().Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", fmt.Errorf("file download failed (HTTP %d)", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 50<<20))
+	if err != nil {
+		return nil, "", err
+	}
+	ct := resp.Header.Get("Content-Type")
+	if ct == "" {
+		ct = "application/octet-stream"
 	}
 	return data, ct, nil
 }

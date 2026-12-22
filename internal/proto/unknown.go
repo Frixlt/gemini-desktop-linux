@@ -7,8 +7,8 @@ import (
 	"strings"
 )
 
-// UnknownField는 현재 디코더가 명시적으로 처리하지 않는 Protobuf 태그 요약 정보다.
-// 원시 페이로드 바이트나 민감 텍스트는 담지 않고 필드 번호·와이어 타입·크기만 기록한다.
+// UnknownField summarizes a Protobuf tag not explicitly handled by the current decoder.
+// It records only the field number, wire type, and size, never raw payload bytes or sensitive text.
 type UnknownField struct {
 	Num      uint32
 	WireType uint8
@@ -30,7 +30,7 @@ func wireTypeName(wt uint8) string {
 	}
 }
 
-// CollectUnknownFields는 파싱된 필드 목록 중 known 맵에 없는 필드 번호를 정렬해 반환한다.
+// CollectUnknownFields returns sorted summaries of parsed fields whose numbers are not in the known map.
 func CollectUnknownFields(fields []Field, known map[uint32]bool) []UnknownField {
 	if len(fields) == 0 {
 		return nil
@@ -65,7 +65,7 @@ func CollectUnknownFields(fields []Field, known map[uint32]bool) []UnknownField 
 	return out
 }
 
-// FormatUnknownFields는 미처리 필드 목록을 간결한 1줄 문자열로 직렬화한다.
+// FormatUnknownFields serializes unhandled fields into a compact single-line string.
 func FormatUnknownFields(unknown []UnknownField) string {
 	if len(unknown) == 0 {
 		return ""
@@ -85,7 +85,7 @@ func debugWireEnabled() bool {
 	return os.Getenv("GEMINI_DEBUG_WIRE") == "1"
 }
 
-// logUnknownFieldsIfDebug는 GEMINI_DEBUG_WIRE=1 환경에서만 미처리 프로토콜 필드를 표준 오류로 요약 출력한다.
+// logUnknownFieldsIfDebug logs a summary of unhandled protocol fields to stderr only when GEMINI_DEBUG_WIRE=1.
 func logUnknownFieldsIfDebug(scope string, fields []Field, known map[uint32]bool) {
 	if !debugWireEnabled() {
 		return
@@ -94,7 +94,7 @@ func logUnknownFieldsIfDebug(scope string, fields []Field, known map[uint32]bool
 	if len(unk) == 0 {
 		return
 	}
-	fmt.Fprintf(os.Stderr, "[proto][unknown] %s 미처리 필드 감지: %s\n", scope, FormatUnknownFields(unk))
+	fmt.Fprintf(os.Stderr, "[proto][unknown] %s unhandled fields detected: %s\n", scope, FormatUnknownFields(unk))
 }
 
 var (

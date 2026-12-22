@@ -1,0 +1,255 @@
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+use crate::ipc::{request_json, url_encode_query};
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SwarmProfileEndpoint {
+    #[serde(default)]
+    pub profile: String,
+    #[serde(default)]
+    pub socket_path: String,
+    #[serde(default)]
+    pub online: bool,
+    #[serde(default)]
+    pub active_slots: usize,
+    #[serde(default)]
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SwarmSummary {
+    #[serde(default)]
+    pub swarm_id: String,
+    #[serde(default)]
+    pub goal_title: String,
+    #[serde(default)]
+    pub goal_line: String,
+    #[serde(default)]
+    pub head_seq: usize,
+    #[serde(default)]
+    pub member_count: usize,
+    #[serde(default)]
+    pub active_count: usize,
+    #[serde(default)]
+    pub stopped: bool,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+pub struct SwarmListResponse {
+    #[serde(default)]
+    pub swarms: Vec<SwarmSummary>,
+    #[serde(default)]
+    pub profiles: Vec<SwarmProfileEndpoint>,
+    #[serde(default)]
+    pub total_active_slots: usize,
+    #[serde(default)]
+    pub total_capacity_slots: usize,
+    #[serde(default)]
+    pub max_per_profile: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SwarmPlanGoal {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub line: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SwarmPlanThread {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub goal: String,
+    #[serde(default)]
+    pub now: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub tasks: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SwarmPlan {
+    #[serde(default)]
+    pub goal: Option<SwarmPlanGoal>,
+    #[serde(default)]
+    pub tasks: Vec<String>,
+    #[serde(default)]
+    pub threads: Vec<SwarmPlanThread>,
+    #[serde(default)]
+    pub stopped: bool,
+    #[serde(default)]
+    pub stop_reason: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SwarmMember {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub profile: String,
+    #[serde(default)]
+    pub job_id: String,
+    #[serde(default)]
+    pub conversation_id: String,
+    #[serde(default)]
+    pub channels: Vec<String>,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub parked_on: String,
+    #[serde(default)]
+    pub parked_since_seq: usize,
+    #[serde(default)]
+    pub last_read_seq: usize,
+    #[serde(default)]
+    pub last_post_seq: usize,
+    #[serde(default)]
+    pub last_post_at: String,
+    #[serde(default)]
+    pub wake_count: usize,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SwarmBoardMessage {
+    #[serde(default)]
+    pub seq: usize,
+    #[serde(default)]
+    pub timestamp: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub profile: String,
+    #[serde(default)]
+    pub channel: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub mentions: Vec<String>,
+    #[serde(default)]
+    pub screenshots: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SwarmScreenshotRef {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub caption: String,
+    #[serde(default)]
+    pub seq: usize,
+    #[serde(default)]
+    pub author: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SwarmProfileSlot {
+    #[serde(default)]
+    pub profile: String,
+    #[serde(default)]
+    pub active: usize,
+    #[serde(default)]
+    pub limit: usize,
+    #[serde(default)]
+    pub online: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+pub struct SwarmSnapshot {
+    #[serde(default)]
+    pub swarm_id: String,
+    #[serde(default)]
+    pub plan: SwarmPlan,
+    #[serde(default)]
+    pub head_seq: usize,
+    #[serde(default)]
+    pub members: Vec<SwarmMember>,
+    #[serde(default)]
+    pub messages: Vec<SwarmBoardMessage>,
+    #[serde(default)]
+    pub screenshots: Vec<SwarmScreenshotRef>,
+    #[serde(default)]
+    pub channels: Vec<String>,
+    #[serde(default)]
+    pub profile_slots: BTreeMap<String, SwarmProfileSlot>,
+    #[serde(default)]
+    pub total_active: usize,
+    #[serde(default)]
+    pub total_capacity: usize,
+}
+
+#[derive(Debug, Serialize)]
+struct SwarmPostRequest {
+    author: String,
+    channel: String,
+    text: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct SwarmPostResponse {
+    #[serde(default)]
+    ok: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct SwarmStopRequest {
+    reason: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct SwarmStopResponse {
+    #[serde(default)]
+    ok: bool,
+}
+
+pub async fn list_swarms() -> Result<SwarmListResponse, String> {
+    request_json("GET", "/v1/swarms", None).await
+}
+
+pub async fn get_swarm_snapshot(swarm_id: String) -> Result<SwarmSnapshot, String> {
+    let path = format!("/v1/swarms/{}?since=0&limit=200", url_encode_query(&swarm_id));
+    request_json("GET", &path, None).await
+}
+
+pub async fn post_swarm_message(
+    swarm_id: String,
+    channel: String,
+    text: String,
+) -> Result<String, String> {
+    let path = format!("/v1/swarms/{}/post", url_encode_query(&swarm_id));
+    let payload = SwarmPostRequest {
+        author: "user".to_string(),
+        channel,
+        text,
+    };
+    let body = serde_json::to_vec(&payload).map_err(|e| format!("Serialize swarm post failed: {e}"))?;
+    let resp: SwarmPostResponse = request_json("POST", &path, Some(&body)).await?;
+    if resp.ok {
+        Ok(swarm_id)
+    } else {
+        Err("Failed to post message to swarm board".to_string())
+    }
+}
+
+pub async fn stop_swarm(swarm_id: String, reason: String) -> Result<String, String> {
+    let path = format!("/v1/swarms/{}/stop", url_encode_query(&swarm_id));
+    let payload = SwarmStopRequest { reason };
+    let body = serde_json::to_vec(&payload).map_err(|e| format!("Serialize swarm stop failed: {e}"))?;
+    let resp: SwarmStopResponse = request_json("POST", &path, Some(&body)).await?;
+    if resp.ok {
+        Ok(swarm_id)
+    } else {
+        Err("Failed to stop swarm".to_string())
+    }
+}

@@ -1,15 +1,15 @@
 name: Release
 
-# 두 가지로 릴리즈한다.
-# 1) 수동 실행: Actions → Release → Run workflow 에 버전 입력 (gh workflow run release.yml -f version=0.3.3, 모바일 앱도 가능)
-#    → 버전 올리기·검증·커밋·태그 푸시·빌드·게시를 한 번에.
-# 2) 로컬에서 v* 태그를 푸시하면 빌드·게시만.
-# GITHUB_TOKEN 으로 푸시한 태그는 다른 워크플로를 깨우지 않으므로, 1) 은 같은 실행 안에서 빌드까지 이어간다.
+# Supports two release modes:
+# 1) Manual dispatch: Actions -> Release -> Run workflow with a version (gh workflow run release.yml -f version=0.3.3; also works from mobile)
+#    -> bumps version, verifies, commits, pushes tag, builds, and publishes in one run.
+# 2) Pushing a v* tag locally runs build and publish only.
+# Tags pushed with GITHUB_TOKEN do not trigger other workflows, so mode 1) continues directly into the build job within the same run.
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "새 버전 (예: 0.3.3)"
+        description: "New version (e.g., 0.3.3)"
         required: true
         type: string
   push:
@@ -33,7 +33,7 @@ jobs:
       - name: Only main and only the owner
         if: github.ref != 'refs/heads/main' || github.actor != github.repository_owner
         run: |
-          echo "main 브랜치에서 저장소 소유자만 실행할 수 있다 (ref=${GITHUB_REF}, actor=${GITHUB_ACTOR})" >&2
+          echo "Only the repository owner can run this from the main branch (ref=${GITHUB_REF}, actor=${GITHUB_ACTOR})" >&2
           exit 1
       - uses: actions/checkout@v4
         with:
@@ -51,7 +51,7 @@ jobs:
         run: |
           V="${VERSION#v}"
           if git rev-parse -q --verify "refs/tags/v${V}" >/dev/null; then
-            echo "태그 v${V} 가 이미 있다" >&2; exit 1
+            echo "Tag v${V} already exists" >&2; exit 1
           fi
           sh scripts/bump-version.sh "$V"
           sh scripts/release-notes.sh promote "$V"
@@ -65,13 +65,13 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add ui/Cargo.toml ui/Cargo.lock CHANGELOG.md
-          git commit -m "chore: ${TAG} 릴리즈"
+          git commit -m "chore: release ${TAG}"
           git tag -a "$TAG" -m "$TAG"
           git push origin HEAD:main "$TAG"
 
   build-linux-x86_64:
     needs: prepare
-    # 태그 푸시로 시작하면 prepare 는 건너뛰어진다.
+    # Skipped when triggered by a tag push.
     if: ${{ !cancelled() && (needs.prepare.result == 'success' || (needs.prepare.result == 'skipped' && github.event_name == 'push')) }}
     runs-on: ubuntu-latest
     env:

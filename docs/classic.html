@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>gemini-desktop-linux — Rust + Go 네이티브 Linux Gemini 데스크톱</title>
-<meta name="description" content="Electron 없이 Rust(iced 0.14) GUI와 Go 1.27 데몬으로 구현한 Linux 네이티브 Gemini 데스크톱 앱 & 원격 PC 제어. 5시간 연속 구동에도 ~116 MB RAM, 유휴 CPU 0.0%.">
+<title>gemini-desktop-linux — Native Rust + Go Gemini Desktop for Linux</title>
+<meta name="description" content="Native Linux Gemini desktop app and remote PC control built with a Rust (iced 0.14) GUI and Go 1.27 daemon — no Electron. ~116 MB RAM after 5h uptime, 0.0% idle CPU.">
 <link rel="canonical" href="https://gemini-desktop.ksyoon.com/">
 <meta property="og:type" content="website">
 <meta property="og:title" content="gemini-desktop-linux — Native Rust + Go Gemini Desktop for Linux">
@@ -892,10 +892,10 @@ footer {
         <span class="tag">Rust + Go</span>
       </a>
       <nav class="nav" aria-label="Primary navigation">
-        <a href="#why-native"><span lang="ko">왜 네이티브인가</span><span lang="en">Why Native</span></a>
-        <a href="#screenshots"><span lang="ko">실화면</span><span lang="en">Screenshots</span></a>
-        <a href="#architecture"><span lang="ko">아키텍처 · 23 도구</span><span lang="en">Architecture</span></a>
-        <a href="#install"><span lang="ko">설치</span><span lang="en">Install</span></a>
+        <a href="#why-native"><span lang="ko">Why Native</span><span lang="en">Why Native</span></a>
+        <a href="#screenshots"><span lang="ko">Screenshots</span><span lang="en">Screenshots</span></a>
+        <a href="#architecture"><span lang="ko">Architecture</span><span lang="en">Architecture</span></a>
+        <a href="#install"><span lang="ko">Install</span><span lang="en">Install</span></a>
       </nav>
       <div class="controls">
         <button type="button" class="pill-btn" id="theme-toggle" aria-label="Toggle theme">
@@ -903,7 +903,7 @@ footer {
           <span class="light-only">☾<span class="btn-label"> Dark</span></span>
         </button>
         <button type="button" class="pill-btn" id="lang-toggle" aria-label="Switch language">
-          <span lang="ko">EN</span>
+          <span lang="ko">KO</span>
           <span lang="en">KO</span>
         </button>
         <a class="pill-btn primary" href="https://github.com/KyongSik-Yoon/gemini-desktop-linux" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
@@ -916,20 +916,20 @@ footer {
   <section class="hero wrap">
     <div class="eyebrow">
       <span class="dot-live" aria-hidden="true"></span>
-      <span lang="ko">Electron 없이 Rust <code>iced 0.14</code> + Go 1.27로 완성한 Linux 네이티브 Gemini 데스크톱</span>
+      <span lang="ko">Unofficial Native Gemini Desktop for Linux — Built with Rust <code>iced 0.14</code> + Go 1.27, Zero Electron</span>
       <span lang="en">Unofficial Native Gemini Desktop for Linux — Built with Rust <code>iced 0.14</code> + Go 1.27, Zero Electron</span>
     </div>
 
     <h1>
-      <span lang="ko">답답한 Electron 대신,<br><span class="grad-text">가볍고 즉각적인</span> Linux Gemini 데스크톱</span>
+      <span lang="ko">Leave Heavy Electron Behind.<br><span class="grad-text">Native, Fast</span>
       <span lang="en">Leave Heavy Electron Behind.<br><span class="grad-text">Native, Fast</span> Gemini Desktop on Linux.</span>
     </h1>
 
     <p class="lead">
       <span lang="ko">
-        단순 CLI 브리지가 아닙니다. <b>Rust/iced 풀 네이티브 GUI(<code>gemini-ui</code>)</b>와 <b>Go 양방향 원격 데몬(<code>gemini-remote</code>)</b>으로
-        채팅·Canvas·라이브러리·예약 작업·노트북부터 23종 로컬/MCP 도구와 Wayland/X11 Computer Use까지 처리합니다.
-        오래 켜 두어도 메모리가 불어나지 않고, 유휴 CPU는 <b>0.0%</b>를 유지합니다.
+        Far beyond a CLI bridge. Combining a full <b>Rust + <code>iced 0.14</code> native GUI (<code>gemini-ui</code>)</b> and a
+        <b>Go remote execution daemon (<code>gemini-remote</code>)</b>, it brings chat, Canvas, Library, Schedules, Notebooks,
+        23 local/MCP tools, and Wayland/X11 Computer Use natively to Linux — staying flat in RAM with <b>0.0% idle CPU</b> all day.
       </span>
       <span lang="en">
         Far beyond a CLI bridge. Combining a full <b>Rust + <code>iced 0.14</code> native GUI (<code>gemini-ui</code>)</b> and a
@@ -940,15 +940,15 @@ footer {
 
     <div class="cta-row">
       <a class="cta primary" href="#install">
-        <span lang="ko">원커맨드 설치 시작하기</span>
+        <span lang="ko">Quick Install</span>
         <span lang="en">Quick Install</span>
       </a>
       <button type="button" class="cta cmd" id="hero-copy-cmd" data-copy="git clone https://github.com/KyongSik-Yoon/gemini-desktop-linux.git && cd gemini-desktop-linux && ./install.sh">
         <span>./install.sh</span>
-        <span class="copy-tag" id="hero-copy-label"><span lang="ko">명령 복사</span><span lang="en">Copy</span></span>
+        <span class="copy-tag" id="hero-copy-label"><span lang="ko">Copy</span><span lang="en">Copy</span></span>
       </button>
       <a class="cta" href="https://github.com/KyongSik-Yoon/gemini-desktop-linux" target="_blank" rel="noopener noreferrer">
-        <span lang="ko">GitHub 저장소 ↗</span>
+        <span lang="ko">GitHub Repo ↗</span>
         <span lang="en">GitHub Repo ↗</span>
       </a>
     </div>
@@ -962,16 +962,16 @@ footer {
         </div>
         <div class="stage-tabs" role="tablist" aria-label="App screenshots">
           <button type="button" class="stage-tab active" data-shot="0" role="tab" aria-selected="true">
-            <span lang="ko">채팅 · 다크</span><span lang="en">Chat · Dark</span>
+            <span lang="ko">Chat · Dark</span><span lang="en">Chat · Dark</span>
           </button>
           <button type="button" class="stage-tab" data-shot="1" role="tab" aria-selected="false">
-            <span lang="ko">채팅 · 라이트</span><span lang="en">Chat · Light</span>
+            <span lang="ko">Chat · Light</span><span lang="en">Chat · Light</span>
           </button>
           <button type="button" class="stage-tab" data-shot="2" role="tab" aria-selected="false">
-            <span lang="ko">예약된 작업</span><span lang="en">Schedules</span>
+            <span lang="ko">Schedules</span><span lang="en">Schedules</span>
           </button>
           <button type="button" class="stage-tab" data-shot="3" role="tab" aria-selected="false">
-            <span lang="ko">설정 &amp; 원격 PC</span><span lang="en">Settings &amp; Remote</span>
+            <span lang="ko">Settings &amp; Remote</span><span lang="en">Settings &amp; Remote</span>
           </button>
         </div>
       </div>
@@ -979,33 +979,33 @@ footer {
         <img id="stage-img" src="./img/chat-dark.webp" width="1860" height="1230" alt="gemini-ui desktop app screenshot">
       </div>
       <div class="stage-caption">
-        <span id="stage-cap-ko" lang="ko">다크 테마 채팅 화면 — GFM 표, Rust 구문 강조 코드블록, Canvas 문서 카드, 원격 PC 연결 상태</span>
+        <span id="stage-cap-ko" lang="ko">Dark theme chat screen — GFM tables, Rust syntax-highlighted code blocks, Canvas document cards, remote PC status</span>
         <span id="stage-cap-en" lang="en">Dark theme chat — GFM tables, syntax-highlighted Rust code blocks, Canvas document card, and remote PC status</span>
-        <span class="mono" style="font-size:12px;color:var(--ink-3)"><span lang="ko">클릭하여 크게 보기 ↗</span><span lang="en">Click to zoom ↗</span></span>
+        <span class="mono" style="font-size:12px;color:var(--ink-3)"><span lang="ko">Click to zoom ↗</span><span lang="en">Click to zoom ↗</span></span>
       </div>
     </div>
 
     <!-- Measured Telemetry Strip -->
     <div class="metrics">
       <div class="metric">
-        <div class="k"><span lang="ko">GUI 메모리 (5시간+ 구동)</span><span lang="en">GUI RAM (5h+ Uptime)</span></div>
+        <div class="k"><span lang="ko">GUI RAM (5h+ Uptime)</span><span lang="en">GUI RAM (5h+ Uptime)</span></div>
         <div class="v ok">92 MB</div>
-        <div class="s"><span lang="ko"><code>gemini-ui</code> Rust iced 0.14 실측 RSS</span><span lang="en">Measured RSS of Rust <code>gemini-ui</code></span></div>
+        <div class="s"><span lang="ko">Measured RSS of Rust <code>gemini-ui</code></span><span lang="en">Measured RSS of Rust <code>gemini-ui</code></span></div>
       </div>
       <div class="metric">
-        <div class="k"><span lang="ko">원격 데몬 메모리</span><span lang="en">Daemon RAM</span></div>
+        <div class="k"><span lang="ko">Daemon RAM</span><span lang="en">Daemon RAM</span></div>
         <div class="v ok">24 MB</div>
-        <div class="s"><span lang="ko"><code>gemini-remote</code> Go 1.27 상주 데몬</span><span lang="en">Always-on Go <code>gemini-remote</code></span></div>
+        <div class="s"><span lang="ko">Always-on Go <code>gemini-remote</code></span><span lang="en">Always-on Go <code>gemini-remote</code></span></div>
       </div>
       <div class="metric">
-        <div class="k"><span lang="ko">유휴 CPU 사용률</span><span lang="en">Idle CPU Usage</span></div>
+        <div class="k"><span lang="ko">Idle CPU Usage</span><span lang="en">Idle CPU Usage</span></div>
         <div class="v accent">0.0%</div>
-        <div class="s"><span lang="ko">상시 타이머 0 · 유휴 리드로우 0 원칙</span><span lang="en">Zero idle redraws &amp; filtered events</span></div>
+        <div class="s"><span lang="ko">Zero idle redraws &amp; filtered events</span><span lang="en">Zero idle redraws &amp; filtered events</span></div>
       </div>
       <div class="metric">
-        <div class="k"><span lang="ko">로컬 · MCP · CUA 도구</span><span lang="en">Local · MCP · CUA Tools</span></div>
+        <div class="k"><span lang="ko">Local · MCP · CUA Tools</span><span lang="en">Local · MCP · CUA Tools</span></div>
         <div class="v">23 Tools</div>
-        <div class="s"><span lang="ko">Git · Obsidian · stdio MCP · Wayland/X11</span><span lang="en">Git, Obsidian, stdio MCP &amp; Wayland/X11</span></div>
+        <div class="s"><span lang="ko">Git, Obsidian, stdio MCP &amp; Wayland/X11</span><span lang="en">Git, Obsidian, stdio MCP &amp; Wayland/X11</span></div>
       </div>
     </div>
   </section>
@@ -1015,14 +1015,13 @@ footer {
     <div class="sec-head">
       <span class="sec-kicker">WHY NATIVE RUST + GO</span>
       <h2>
-        <span lang="ko">오래 켜 둘수록 차이가 벌어지는 네이티브 구조</span>
+        <span lang="ko">Why Native Beats Electron Over Long Sessions</span>
         <span lang="en">Why Native Beats Electron Over Long Sessions</span>
       </h2>
       <p>
         <span lang="ko">
-          Electron 기반 데스크톱 클라이언트는 브라우저 엔진과 다중 렌더러 프로세스를 통째로 안고 돌아가므로,
-          하루 종일 열어두면 메모리가 수백 MB~1 GB 이상 불어나고 유휴 상태에서도 백그라운드 타이머·가비지 컬렉션으로 CPU를 소모합니다.
-          <code>gemini-desktop-linux</code>는 GUI와 네트워크 데몬을 네이티브 Rust와 Go로 분리해 처음부터 가볍게 설계했습니다.
+          Electron clients bundle a full Chromium runtime across multiple processes, often growing past hundreds of megabytes to over a gigabyte over long uptimes while burning background CPU cycles.
+          <code>gemini-desktop-linux</code> separates the UI (Rust) and daemon (Go) into lean native binaries engineered for flat resource usage.
         </span>
         <span lang="en">
           Electron clients bundle a full Chromium runtime across multiple processes, often growing past hundreds of megabytes to over a gigabyte over long uptimes while burning background CPU cycles.
@@ -1034,11 +1033,11 @@ footer {
     <div class="cmp-grid">
       <div class="card">
         <div class="sim-top">
-          <h3><span lang="ko">장시간 구동 리소스 비교 시뮬레이터</span><span lang="en">Long-Uptime Resource Comparison</span></h3>
+          <h3><span lang="ko">Long-Uptime Resource Comparison</span><span lang="en">Long-Uptime Resource Comparison</span></h3>
           <span class="uptime-badge" id="uptime-label">5h</span>
         </div>
         <div class="slider-row">
-          <span><span lang="ko">연속 실행 시간</span><span lang="en">Continuous uptime</span></span>
+          <span><span lang="ko">Continuous uptime</span><span lang="en">Continuous uptime</span></span>
           <input type="range" id="uptime-slider" min="1" max="24" value="5" step="1" aria-label="Continuous uptime hours">
           <span class="mono" style="min-width:34px;text-align:right" id="uptime-hr">5h</span>
         </div>
@@ -1054,7 +1053,7 @@ footer {
 
           <div class="bar-item electron">
             <div class="bar-meta">
-              <strong><span lang="ko">일반 Electron 기반 데스크톱 앱 (참고치)</span><span lang="en">Typical Electron Desktop App (reference)</span></strong>
+              <strong><span lang="ko">Typical Electron Desktop App (reference)</span><span lang="en">Typical Electron Desktop App (reference)</span></strong>
               <span class="num" id="electron-ram-txt">~690 MB · ~2.4% idle CPU</span>
             </div>
             <div class="track"><div class="fill" id="electron-ram-bar" style="width:58%"></div></div>
@@ -1067,50 +1066,50 @@ footer {
 2612874 <span class="c-blue">gemini-remote</span>   <span class="c-ok">24076  0.0</span>    05:13:50</pre>
 
         <p class="sim-note">
-          <span lang="ko">※ 위 <code>ps</code> 출력은 실제 Linux(Wayland/Hyprland) 환경에서 5시간 13분 연속 구동 후 측정한 값입니다(합계 ~116 MB, CPU 0.0%). Electron 수치는 Chromium 다중 프로세스 기반 앱의 전형적인 장시간 점유 추세를 나타낸 참고 비교치입니다.</span>
+          <span lang="ko">Note: The <code>ps</code> snippet is a real Linux (Wayland/Hyprland) measurement after 5h 13m of continuous uptime (~116 MB total, 0.0% CPU). Electron values illustrate typical multi-process Chromium desktop behavior for reference.</span>
           <span lang="en">Note: The <code>ps</code> snippet is a real Linux (Wayland/Hyprland) measurement after 5h 13m of continuous uptime (~116 MB total, 0.0% CPU). Electron values illustrate typical multi-process Chromium desktop behavior for reference.</span>
         </p>
       </div>
 
       <div class="card">
-        <h3 style="margin-bottom:14px"><span lang="ko">핵심 항목 비교</span><span lang="en">Head-to-Head Breakdown</span></h3>
+        <h3 style="margin-bottom:14px"><span lang="ko">Head-to-Head Breakdown</span><span lang="en">Head-to-Head Breakdown</span></h3>
         <div class="table-wrap">
         <table class="cmp-table">
           <thead>
             <tr>
-              <th><span lang="ko">항목</span><span lang="en">Dimension</span></th>
+              <th><span lang="ko">Dimension</span><span lang="en">Dimension</span></th>
               <th>Native (Rust+Go)</th>
               <th>Electron</th>
             </tr>
           </thead>
           <tbody>
             <tr>
-              <td><span lang="ko">렌더링 엔진</span><span lang="en">UI Runtime</span></td>
+              <td><span lang="ko">UI Runtime</span><span lang="en">UI Runtime</span></td>
               <td class="good">Rust + iced 0.14 (GPU)</td>
               <td class="bad">Chromium + V8</td>
             </tr>
             <tr>
-              <td><span lang="ko">5시간+ RAM</span><span lang="en">5h+ RAM</span></td>
+              <td><span lang="ko">5h+ RAM</span><span lang="en">5h+ RAM</span></td>
               <td class="good">~116 MB (92 + 24)</td>
               <td class="bad">500 MB – 1.2 GB+</td>
             </tr>
             <tr>
-              <td><span lang="ko">유휴 CPU</span><span lang="en">Idle CPU</span></td>
-              <td class="good">0.0% (<span lang="ko">리드로우 0</span><span lang="en">0 redraws</span>)</td>
+              <td><span lang="ko">Idle CPU</span><span lang="en">Idle CPU</span></td>
+              <td class="good">0.0% (<span lang="ko">0 redraws</span><span lang="en">0 redraws</span>)</td>
               <td class="bad">Timers &amp; GC wakeups</td>
             </tr>
             <tr>
-              <td><span lang="ko">스트리밍</span><span lang="en">Streaming</span></td>
+              <td><span lang="ko">Streaming</span><span lang="en">Streaming</span></td>
               <td class="good">O(delta) SSE + tail</td>
               <td class="bad">Full DOM re-render</td>
             </tr>
             <tr>
-              <td><span lang="ko">Linux 통합</span><span lang="en">Linux Native</span></td>
+              <td><span lang="ko">Linux Native</span><span lang="en">Linux Native</span></td>
               <td class="good">Wayland · Hyprland · X11</td>
               <td class="bad">No official Linux build</td>
             </tr>
             <tr>
-              <td><span lang="ko">성능 가드</span><span lang="en">Perf Guard</span></td>
+              <td><span lang="ko">Perf Guard</span><span lang="en">Perf Guard</span></td>
               <td class="good">10 static checks</td>
               <td class="bad">—</td>
             </tr>
@@ -1123,20 +1122,20 @@ footer {
     <!-- 10 Static Performance Invariants -->
     <div class="guard-grid">
       <div class="card">
-        <h3><span lang="ko">Rust / iced 0.14 프론트엔드 불변조건</span><span lang="en">Rust / iced 0.14 UI Invariants</span></h3>
+        <h3><span lang="ko">Rust / iced 0.14 UI Invariants</span><span lang="en">Rust / iced 0.14 UI Invariants</span></h3>
         <ul class="guard-list">
-          <li><span class="guard-badge">UI-01</span><span><b><span lang="ko">유휴 리드로우 0</span><span lang="en">Zero idle redraws</span></b> — <span lang="ko">상시 타이머 구독을 금지하고 <code>event::listen_with</code>로 필수 단축키·파일 드롭만 필터링해 마우스 이동·유휴 시 리빌드를 막습니다.</span><span lang="en">No always-on timers; <code>event::listen_with</code> filters only required shortcuts and drops to eliminate idle wakeups.</span></span></li>
-          <li><span class="guard-badge">UI-02</span><span><b><span lang="ko">O(delta) 증분 마크다운</span><span lang="en">O(delta) streaming Markdown</span></b> — <span lang="ko"><code>ParsedMarkdown::push_delta</code>로 끝 블록만 증분 추가하고 구조 재파싱(80ms)과 자동 스크롤(60ms)을 쓰로틀링합니다.</span><span lang="en">Appends tail text incrementally via <code>push_delta</code> while throttling structural re-parses (80ms) and autoscroll (60ms).</span></span></li>
-          <li><span class="guard-badge">UI-03</span><span><b><span lang="ko">프레임 할당 억제</span><span lang="en">Zero-clone frame paths</span></b> — <span lang="ko"><code>&amp;'a AppTheme</code> 참조 전달, <code>canvas::Cache</code> 지오메트리 캐시, <code>OnceLock</code> 정적 SVG, 인덱스 기반 지연 복사를 강제합니다.</span><span lang="en">Passes <code>&amp;'a AppTheme</code> by reference, caches geometry with <code>canvas::Cache</code>, reuses <code>OnceLock</code> SVGs, and defers copy lookups by index.</span></span></li>
+          <li><span class="guard-badge">UI-01</span><span><b><span lang="ko">Zero idle redraws</span><span lang="en">Zero idle redraws</span></b> — <span lang="ko">No always-on timers; <code>event::listen_with</code> filters only required shortcuts and drops to eliminate idle wakeups.</span><span lang="en">No always-on timers; <code>event::listen_with</code> filters only required shortcuts and drops to eliminate idle wakeups.</span></span></li>
+          <li><span class="guard-badge">UI-02</span><span><b><span lang="ko">O(delta) streaming Markdown</span><span lang="en">O(delta) streaming Markdown</span></b> — <span lang="ko">Appends tail text incrementally via <code>push_delta</code> while throttling structural re-parses (80ms) and autoscroll (60ms).</span><span lang="en">Appends tail text incrementally via <code>push_delta</code> while throttling structural re-parses (80ms) and autoscroll (60ms).</span></span></li>
+          <li><span class="guard-badge">UI-03</span><span><b><span lang="ko">Zero-clone frame paths</span><span lang="en">Zero-clone frame paths</span></b> — <span lang="ko">Passes <code>&amp;'a AppTheme</code> by reference, caches geometry with <code>canvas::Cache</code>, reuses <code>OnceLock</code> SVGs, and defers copy lookups by index.</span><span lang="en">Passes <code>&amp;'a AppTheme</code> by reference, caches geometry with <code>canvas::Cache</code>, reuses <code>OnceLock</code> SVGs, and defers copy lookups by index.</span></span></li>
         </ul>
       </div>
 
       <div class="card">
-        <h3><span lang="ko">Go 1.27 백엔드 데몬 불변조건</span><span lang="en">Go 1.27 Daemon Invariants</span></h3>
+        <h3><span lang="ko">Go 1.27 Daemon Invariants</span><span lang="en">Go 1.27 Daemon Invariants</span></h3>
         <ul class="guard-list">
-          <li><span class="guard-badge go">GO-01</span><span><b><span lang="ko">커넥션 풀 · 업로더 재사용</span><span lang="en">Shared HTTP &amp; upload pools</span></b> — <span lang="ko">핸들러마다 임시 클라이언트를 만들지 않고 공용 HTTP/이미지/Scotty 업로더 풀을 재사용합니다.</span><span lang="en">Reuses shared HTTP, image, and Scotty uploader pools instead of allocating per-request clients.</span></span></li>
-          <li><span class="guard-badge go">GO-02</span><span><b><span lang="ko">취소 비전염 singleflight + TTL 캐시</span><span lang="en">Cancel-safe singleflight &amp; SWR</span></b> — <span lang="ko">중복 RPC를 병합하면서도 한 호출자의 취소가 공용 요청으로 번지지 않게 컨텍스트를 분리합니다.</span><span lang="en">Coalesces concurrent RPCs without propagating caller cancellation, keeping conversation switches non-blocking.</span></span></li>
-          <li><span class="guard-badge go">GO-03</span><span><b><span lang="ko">O(N) SSE 증분 델타 전송</span><span lang="en">O(N) SSE prefix deltas</span></b> — <span lang="ko"><code>compactStreamChunk</code>로 누적 본문 재전송(O(N²)) 대신 순수 증분 델타만 로컬 Unix 소켓(<code>0600</code>)으로 보냅니다.</span><span lang="en">Streams prefix deltas via <code>compactStreamChunk</code> over a <code>0600</code> Unix socket, avoiding O(N²) payload re-transmission.</span></span></li>
+          <li><span class="guard-badge go">GO-01</span><span><b><span lang="ko">Shared HTTP &amp; upload pools</span><span lang="en">Shared HTTP &amp; upload pools</span></b> — <span lang="ko">Reuses shared HTTP, image, and Scotty uploader pools instead of allocating per-request clients.</span><span lang="en">Reuses shared HTTP, image, and Scotty uploader pools instead of allocating per-request clients.</span></span></li>
+          <li><span class="guard-badge go">GO-02</span><span><b><span lang="ko">Cancel-safe singleflight &amp; SWR</span><span lang="en">Cancel-safe singleflight &amp; SWR</span></b> — <span lang="ko">Coalesces concurrent RPCs without propagating caller cancellation, keeping conversation switches non-blocking.</span><span lang="en">Coalesces concurrent RPCs without propagating caller cancellation, keeping conversation switches non-blocking.</span></span></li>
+          <li><span class="guard-badge go">GO-03</span><span><b><span lang="ko">O(N) SSE prefix deltas</span><span lang="en">O(N) SSE prefix deltas</span></b> — <span lang="ko">Streams prefix deltas via <code>compactStreamChunk</code> over a <code>0600</code> Unix socket, avoiding O(N²) payload re-transmission.</span><span lang="en">Streams prefix deltas via <code>compactStreamChunk</code> over a <code>0600</code> Unix socket, avoiding O(N²) payload re-transmission.</span></span></li>
         </ul>
       </div>
     </div>
@@ -1147,11 +1146,11 @@ footer {
     <div class="sec-head">
       <span class="sec-kicker">FULL DESKTOP EXPERIENCE</span>
       <h2>
-        <span lang="ko">실제 <code>gemini-ui</code> 화면과 데스크톱 기능</span>
+        <span lang="ko">Real <code>gemini-ui</code> Screenshots &amp; Workspace Features</span>
         <span lang="en">Real <code>gemini-ui</code> Screenshots &amp; Workspace Features</span>
       </h2>
       <p>
-        <span lang="ko">모든 스크린샷은 실제 <code>gemini-ui</code> 릴리즈 바이너리를 Wayland 환경에서 HiDPI로 캡처한 화면입니다. 클릭하면 원해상도로 확대됩니다.</span>
+        <span lang="ko">Captured directly from the release <code>gemini-ui</code> binary on Wayland at HiDPI scale. Click any screen to inspect full resolution.</span>
         <span lang="en">Captured directly from the release <code>gemini-ui</code> binary on Wayland at HiDPI scale. Click any screen to inspect full resolution.</span>
       </p>
     </div>
@@ -1160,29 +1159,29 @@ footer {
       <article class="shot-card" data-open-lb="0">
         <img src="./img/chat-dark.webp" width="1860" height="1230" loading="lazy" alt="gemini-ui dark theme chat">
         <div class="meta">
-          <h3><span lang="ko">채팅 · 다크 테마</span><span lang="en">Chat — Dark Theme</span></h3>
-          <p><span lang="ko">GFM 표 복사, 구문 강조 코드블록, Canvas 문서 카드, 원격 PC 연결 상태 표시</span><span lang="en">GFM tables with copy, syntax-highlighted code blocks, Canvas cards, and live remote status</span></p>
+          <h3><span lang="ko">Chat — Dark Theme</span><span lang="en">Chat — Dark Theme</span></h3>
+          <p><span lang="ko">GFM tables with copy, syntax-highlighted code blocks, Canvas cards, and live remote status</span><span lang="en">GFM tables with copy, syntax-highlighted code blocks, Canvas cards, and live remote status</span></p>
         </div>
       </article>
       <article class="shot-card" data-open-lb="1">
         <img src="./img/chat-light.webp" width="1860" height="1230" loading="lazy" alt="gemini-ui light theme chat">
         <div class="meta">
-          <h3><span lang="ko">채팅 · 라이트 테마</span><span lang="en">Chat — Light Theme</span></h3>
-          <p><span lang="ko">시스템 및 Omarchy 테마를 실시간 자동 추종하며 설정에서 즉시 전환 가능</span><span lang="en">Follows system and Omarchy themes live with instant manual override in Settings</span></p>
+          <h3><span lang="ko">Chat — Light Theme</span><span lang="en">Chat — Light Theme</span></h3>
+          <p><span lang="ko">Follows system and Omarchy themes live with instant manual override in Settings</span><span lang="en">Follows system and Omarchy themes live with instant manual override in Settings</span></p>
         </div>
       </article>
       <article class="shot-card" data-open-lb="2">
         <img src="./img/schedules.webp" width="1860" height="1230" loading="lazy" alt="gemini-ui scheduled actions">
         <div class="meta">
-          <h3><span lang="ko">예약된 작업 (Scheduled Actions)</span><span lang="en">Scheduled Actions</span></h3>
-          <p><span lang="ko">클라우드·로컬·추천 예약 관리, 활성/일시중지 필터, 완료 시 <code>notify-send</code> 알림</span><span lang="en">Cloud, local, and recommended automations with active/paused filters and desktop notifications</span></p>
+          <h3><span lang="ko">Scheduled Actions</span><span lang="en">Scheduled Actions</span></h3>
+          <p><span lang="ko">Cloud, local, and recommended automations with active/paused filters and desktop notifications</span><span lang="en">Cloud, local, and recommended automations with active/paused filters and desktop notifications</span></p>
         </div>
       </article>
       <article class="shot-card" data-open-lb="3">
         <img src="./img/settings.webp" width="1860" height="1230" loading="lazy" alt="gemini-ui settings and remote pc">
         <div class="meta">
-          <h3><span lang="ko">설정 &amp; 원격 PC 제어</span><span lang="en">Settings &amp; Remote PC Control</span></h3>
-          <p><span lang="ko">사용 한도 게이지, 한/영 언어 전환, Punctual 스트림 상태, 23개 도구 및 허용 폴더 관리</span><span lang="en">Usage limit gauges, EN/KO switcher, Punctual link status, 23 tools, and allowed workspace folders</span></p>
+          <h3><span lang="ko">Settings &amp; Remote PC Control</span><span lang="en">Settings &amp; Remote PC Control</span></h3>
+          <p><span lang="ko">Usage limit gauges, EN/KO switcher, Punctual link status, 23 tools, and allowed workspace folders</span><span lang="en">Usage limit gauges, EN/KO switcher, Punctual link status, 23 tools, and allowed workspace folders</span></p>
         </div>
       </article>
     </div>
@@ -1190,18 +1189,18 @@ footer {
     <div class="feat-grid">
       <div class="feat-card">
         <div class="ic">⌘K</div>
-        <h3><span lang="ko">통합 검색 &amp; 턴 점프</span><span lang="en">Full-Text Search &amp; Turn Jump</span></h3>
-        <p><span lang="ko"><code>Ctrl+K</code>로 대화 제목과 본문을 검색해 해당 턴으로 바로 스크롤하고, <code>Ctrl+N</code>·<code>Ctrl+B</code>·<code>Ctrl+,</code> 단축키를 지원합니다.</span><span lang="en">Search conversation titles and turns with <code>Ctrl+K</code>, jump straight to matching messages, and navigate via native shortcuts.</span></p>
+        <h3><span lang="ko">Full-Text Search &amp; Turn Jump</span><span lang="en">Full-Text Search &amp; Turn Jump</span></h3>
+        <p><span lang="ko">Search conversation titles and turns with <code>Ctrl+K</code>, jump straight to matching messages, and navigate via native shortcuts.</span><span lang="en">Search conversation titles and turns with <code>Ctrl+K</code>, jump straight to matching messages, and navigate via native shortcuts.</span></p>
       </div>
       <div class="feat-card">
         <div class="ic">UI</div>
-        <h3><span lang="ko">올인원 워크스페이스 섹션</span><span lang="en">Complete Workspace Sections</span></h3>
-        <p><span lang="ko">라이브러리(Canvas·생성 이미지 지연 로드), 이미지·동영상 스튜디오, 노트북(소스-채팅 연동), 학생 학습, Gems, 맞춤설정을 모두 품었습니다.</span><span lang="en">Includes Library (lazy-loaded Canvas &amp; image thumbnails), Image/Video Studio, Notebooks, Student tools, Gems, and Personalize.</span></p>
+        <h3><span lang="ko">Complete Workspace Sections</span><span lang="en">Complete Workspace Sections</span></h3>
+        <p><span lang="ko">Includes Library (lazy-loaded Canvas &amp; image thumbnails), Image/Video Studio, Notebooks, Student tools, Gems, and Personalize.</span><span lang="en">Includes Library (lazy-loaded Canvas &amp; image thumbnails), Image/Video Studio, Notebooks, Student tools, Gems, and Personalize.</span></p>
       </div>
       <div class="feat-card">
-        <div class="ic">한A</div>
-        <h3><span lang="ko">한국어 / English &amp; 테마 자동 추종</span><span lang="en">EN / KO &amp; Live Theme Following</span></h3>
-        <p><span lang="ko">시스템 로케일을 감지해 한국어/영어를 자동 적용하고, PipeWire 음성 녹음·<code>xdg-desktop-portal</code> 파일 선택기·화면 공유까지 연동됩니다.</span><span lang="en">Auto-detects locale for English/Korean, follows system/Omarchy themes, and integrates native file pickers, screen capture, and PipeWire voice.</span></p>
+        <div class="ic">EN</div>
+        <h3><span lang="ko">EN / KO &amp; Live Theme Following</span><span lang="en">EN / KO &amp; Live Theme Following</span></h3>
+        <p><span lang="ko">Auto-detects locale for English/Korean, follows system/Omarchy themes, and integrates native file pickers, screen capture, and PipeWire voice.</span><span lang="en">Auto-detects locale for English/Korean, follows system/Omarchy themes, and integrates native file pickers, screen capture, and PipeWire voice.</span></p>
       </div>
     </div>
   </section>
@@ -1211,11 +1210,11 @@ footer {
     <div class="sec-head">
       <span class="sec-kicker">ARCHITECTURE &amp; REMOTE DAEMON</span>
       <h2>
-        <span lang="ko">네이티브 UI + 양방향 원격 데몬 아키텍처</span>
+        <span lang="ko">Native GUI + Bidirectional Remote Daemon Architecture</span>
         <span lang="en">Native GUI + Bidirectional Remote Daemon Architecture</span>
       </h2>
       <p>
-        <span lang="ko">로컬 UI는 <code>0600</code> 권한의 Unix 소켓으로 데몬과 통신하고, <code>gemini-remote</code>는 모바일·웹·데스크톱 어디서 보낸 작업이든 허용된 폴더 안에서 안전하게 실행합니다.</span>
+        <span lang="ko">The Rust GUI talks to the Go daemon over a <code>0600</code> Unix socket, while <code>gemini-remote</code> bridges Gemini Mobile, Web, and Linux with scoped local execution.</span>
         <span lang="en">The Rust GUI talks to the Go daemon over a <code>0600</code> Unix socket, while <code>gemini-remote</code> bridges Gemini Mobile, Web, and Linux with scoped local execution.</span>
       </p>
     </div>
@@ -1225,7 +1224,7 @@ footer {
         <div class="arch-node">
           <div class="role">RUST · ICED 0.14</div>
           <h3>gemini-ui</h3>
-          <p><span lang="ko">92 MB RSS · 유휴 CPU 0.0% · O(delta) 마크다운 · Canvas · 8개 워크스페이스 섹션</span><span lang="en">92 MB RSS · 0.0% idle CPU · O(delta) Markdown · Canvas · 8 workspace sections</span></p>
+          <p><span lang="ko">92 MB RSS · 0.0% idle CPU · O(delta) Markdown · Canvas · 8 workspace sections</span><span lang="en">92 MB RSS · 0.0% idle CPU · O(delta) Markdown · Canvas · 8 workspace sections</span></p>
         </div>
         <div class="arch-arrow">
           <b>⇄</b>
@@ -1234,7 +1233,7 @@ footer {
         <div class="arch-node daemon">
           <div class="role">GO 1.27 DAEMON</div>
           <h3>gemini-remote</h3>
-          <p><span lang="ko">24 MB RSS · singleflight 캐시 · 23종 로컬/MCP 도구 · Wayland/X11 CUA · notify-send</span><span lang="en">24 MB RSS · singleflight cache · 23 local/MCP tools · Wayland/X11 CUA · notifications</span></p>
+          <p><span lang="ko">24 MB RSS · singleflight cache · 23 local/MCP tools · Wayland/X11 CUA · notifications</span><span lang="en">24 MB RSS · singleflight cache · 23 local/MCP tools · Wayland/X11 CUA · notifications</span></p>
         </div>
         <div class="arch-arrow">
           <b>⇄</b>
@@ -1243,36 +1242,36 @@ footer {
         <div class="arch-node cloud">
           <div class="role">MULTI-DEVICE</div>
           <h3>Gemini Cloud · Mobile · Web</h3>
-          <p><span lang="ko">모바일·웹에서 Linux 워크스테이션 작업 지시, 대화 동기화, 예약 작업·Google Drive 첨부</span><span lang="en">Trigger Linux workstation tasks from Mobile or Web with synced history, schedules, and Drive</span></p>
+          <p><span lang="ko">Trigger Linux workstation tasks from Mobile or Web with synced history, schedules, and Drive</span><span lang="en">Trigger Linux workstation tasks from Mobile or Web with synced history, schedules, and Drive</span></p>
         </div>
       </div>
     </div>
 
     <div class="tool-grid">
       <div class="tool-card">
-        <h3><span lang="ko">셸 &amp; 코드 실행</span><span lang="en">Shell &amp; Code Execution</span></h3>
-        <p><span lang="ko">장기 백그라운드 명령 상태 추적, 표준 입력 전달, Python 즉시 실행</span><span lang="en">Background command tracking, interactive stdin forwarding, and direct Python execution</span></p>
+        <h3><span lang="ko">Shell &amp; Code Execution</span><span lang="en">Shell &amp; Code Execution</span></h3>
+        <p><span lang="ko">Background command tracking, interactive stdin forwarding, and direct Python execution</span><span lang="en">Background command tracking, interactive stdin forwarding, and direct Python execution</span></p>
         <div class="chips">
           <span class="chip">run_command</span><span class="chip">command_status</span><span class="chip">send_command_input</span><span class="chip">run_python</span>
         </div>
       </div>
       <div class="tool-card">
-        <h3><span lang="ko">허용 폴더 파일 시스템 &amp; 탐색</span><span lang="en">Scoped Filesystem &amp; Search</span></h3>
-        <p><span lang="ko">등록된 폴더 범위 안에서만 파일 읽기·편집·부분 치환·패턴 검색 수행</span><span lang="en">Read, edit, multi-chunk patch, and grep strictly within explicitly allowed folders</span></p>
+        <h3><span lang="ko">Scoped Filesystem &amp; Search</span><span lang="en">Scoped Filesystem &amp; Search</span></h3>
+        <p><span lang="ko">Read, edit, multi-chunk patch, and grep strictly within explicitly allowed folders</span><span lang="en">Read, edit, multi-chunk patch, and grep strictly within explicitly allowed folders</span></p>
         <div class="chips">
           <span class="chip">read_file</span><span class="chip">write_file</span><span class="chip">replace_file_content</span><span class="chip">grep_search</span><span class="chip">find_by_name</span>
         </div>
       </div>
       <div class="tool-card">
-        <h3><span lang="ko">스킬 &amp; 23종 MCP 브리지</span><span lang="en">Skills &amp; 23 MCP Tools</span></h3>
-        <p><span lang="ko">내장 Git(checkout/commit/diff/status)·Obsidian 및 외부 stdio MCP 서버 연동</span><span lang="en">Built-in Git (including checkout/commit), Obsidian vault tools, and external stdio MCP servers</span></p>
+        <h3><span lang="ko">Skills &amp; 23 MCP Tools</span><span lang="en">Skills &amp; 23 MCP Tools</span></h3>
+        <p><span lang="ko">Built-in Git (including checkout/commit), Obsidian vault tools, and external stdio MCP servers</span><span lang="en">Built-in Git (including checkout/commit), Obsidian vault tools, and external stdio MCP servers</span></p>
         <div class="chips">
           <span class="chip">list_skills</span><span class="chip">ReadSkill</span><span class="chip">list_mcp</span><span class="chip">execute_mcp</span><span class="chip">git / obsidian / stdio</span>
         </div>
       </div>
       <div class="tool-card">
         <h3><span lang="ko">Wayland / Hyprland &amp; X11 Computer Use</span><span lang="en">Wayland / Hyprland &amp; X11 Computer Use</span></h3>
-        <p><span lang="ko">순수 Python <code>zwlr_virtual_pointer_manager_v1</code> 가상 포인터, AT-SPI2 접근성 트리, X11 폴백</span><span lang="en">Pure-Python <code>zwlr_virtual_pointer_manager_v1</code> pointer, AT-SPI2 accessibility tree, and X11 fallback</span></p>
+        <p><span lang="ko">Pure-Python <code>zwlr_virtual_pointer_manager_v1</code> pointer, AT-SPI2 accessibility tree, and X11 fallback</span><span lang="en">Pure-Python <code>zwlr_virtual_pointer_manager_v1</code> pointer, AT-SPI2 accessibility tree, and X11 fallback</span></p>
         <div class="chips">
           <span class="chip">ui_control</span><span class="chip">wlr-virtual-pointer</span><span class="chip">AT-SPI2</span><span class="chip">hyprctl / grim</span><span class="chip">xdotool</span>
         </div>
@@ -1285,11 +1284,11 @@ footer {
     <div class="sec-head">
       <span class="sec-kicker">QUICK START</span>
       <h2>
-        <span lang="ko">원커맨드 빌드 · 설치 및 시작하기</span>
+        <span lang="ko">One-Command Build, Install &amp; Launch</span>
         <span lang="en">One-Command Build, Install &amp; Launch</span>
       </h2>
       <p>
-        <span lang="ko"><code>./install.sh</code> 한 번으로 <code>gemini-remote</code>(Go)와 <code>gemini-ui</code>(Rust release)를 빌드해 <code>~/.local/bin/</code>, 앱 런처(<code>.desktop</code>), 아이콘, <code>systemd</code> 사용자 서비스까지 자동 등록합니다.</span>
+        <span lang="ko"><code>./install.sh</code> builds both binaries in release mode, installs them to <code>~/.local/bin/</code>, and registers the desktop launcher, app icon, and systemd user service.</span>
         <span lang="en"><code>./install.sh</code> builds both binaries in release mode, installs them to <code>~/.local/bin/</code>, and registers the desktop launcher, app icon, and systemd user service.</span>
       </p>
     </div>
@@ -1299,7 +1298,7 @@ footer {
         <div class="code-head">
           <span>bash — install &amp; setup</span>
           <button type="button" class="copy-btn" data-copy-target="install-snippet">
-            <span lang="ko">복사</span><span lang="en">Copy</span>
+            <span lang="ko">Copy</span><span lang="en">Copy</span>
           </button>
         </div>
         <pre id="install-snippet"><code><span class="c-cm"># 1. Clone &amp; build both Go daemon + Rust GUI</span>
@@ -1321,13 +1320,13 @@ footer {
       </div>
 
       <div class="card">
-        <h3><span lang="ko">요구 사항 &amp; 검증</span><span lang="en">Requirements &amp; Verification</span></h3>
+        <h3><span lang="ko">Requirements &amp; Verification</span><span lang="en">Requirements &amp; Verification</span></h3>
         <ul class="req-list">
           <li><b>OS:</b> Ubuntu, Arch / Omarchy, Fedora (Wayland / Hyprland &amp; X11)</li>
           <li><b>Build:</b> Go 1.27+ · Rust 1.85+ (<code>edition = "2024"</code>)</li>
-          <li><b><span lang="ko">선택 도구</span><span lang="en">Optional</span>:</b> <code>xdg-desktop-portal</code>, <code>slurp</code>+<code>grim</code>, <code>pw-record</code>, <code>notify-send</code></li>
-          <li><b><span lang="ko">성능 가드</span><span lang="en">Perf Guard</span>:</b> <code>./scripts/perf-guard.sh --full</code></li>
-          <li><b><span lang="ko">제거</span><span lang="en">Uninstall</span>:</b> <code>./uninstall.sh</code></li>
+          <li><b><span lang="ko">Optional</span><span lang="en">Optional</span>:</b> <code>xdg-desktop-portal</code>, <code>slurp</code>+<code>grim</code>, <code>pw-record</code>, <code>notify-send</code></li>
+          <li><b><span lang="ko">Perf Guard</span><span lang="en">Perf Guard</span>:</b> <code>./scripts/perf-guard.sh --full</code></li>
+          <li><b><span lang="ko">Uninstall</span><span lang="en">Uninstall</span>:</b> <code>./uninstall.sh</code></li>
         </ul>
       </div>
     </div>
@@ -1337,7 +1336,7 @@ footer {
 <footer>
   <div class="wrap foot-in">
     <div>
-      <span lang="ko">비공식 커뮤니티 오픈소스 프로젝트 (MIT) · OAuth 시크릿·독점 에셋 미포함</span>
+      <span lang="ko">Unofficial community open-source client (MIT) · No bundled OAuth secrets or proprietary assets</span>
       <span lang="en">Unofficial community open-source client (MIT) · No bundled OAuth secrets or proprietary assets</span>
     </div>
     <div class="foot-links">
@@ -1370,25 +1369,25 @@ footer {
     {
       src: "./img/chat-dark.webp",
       label: "gemini-ui — Chat (Dark Theme · 1860×1230 HiDPI)",
-      ko: "다크 테마 채팅 화면 — GFM 표, Rust 구문 강조 코드블록, Canvas 문서 카드, 원격 PC 연결 상태",
+      ko: "Dark theme chat — GFM tables, syntax-highlighted Rust code blocks, Canvas document card, and remote PC status",
       en: "Dark theme chat — GFM tables, syntax-highlighted Rust code blocks, Canvas document card, and remote PC status"
     },
     {
       src: "./img/chat-light.webp",
       label: "gemini-ui — Chat (Light Theme · 1860×1230 HiDPI)",
-      ko: "라이트 테마 채팅 화면 — 시스템·Omarchy 테마 실시간 추종 및 수동 전환 지원",
+      ko: "Light theme chat — follows system and Omarchy themes live with instant manual override",
       en: "Light theme chat — follows system and Omarchy themes live with instant manual override"
     },
     {
       src: "./img/schedules.webp",
       label: "gemini-ui — Scheduled Actions (1860×1230 HiDPI)",
-      ko: "예약된 작업(Scheduled Actions) — 클라우드·로컬·추천 예약 카드, 활성/일시중지 필터, 데스크톱 알림",
+      ko: "Scheduled Actions — cloud, local, and recommended cards, active/paused filters, and desktop notifications",
       en: "Scheduled Actions — cloud, local, and recommended cards, active/paused filters, and desktop notifications"
     },
     {
       src: "./img/settings.webp",
       label: "gemini-ui — Settings & Remote PC Control (1860×1230 HiDPI)",
-      ko: "설정 모달 — 사용 한도 게이지, 테마·언어 전환, 원격 PC 연결 상태(23개 도구·허용 폴더)",
+      ko: "Settings modal — usage limit gauges, theme/language switcher, and remote PC status (23 tools & allowed folders)",
       en: "Settings modal — usage limit gauges, theme/language switcher, and remote PC status (23 tools & allowed folders)"
     }
   ];
@@ -1474,7 +1473,7 @@ footer {
     navigator.clipboard.writeText(text).then(function () {
       var orig = btn.innerHTML;
       var isKo = document.documentElement.dataset.lang === "ko";
-      btn.textContent = isKo ? "복사됨 ✓" : "Copied ✓";
+      btn.textContent = "Copied ✓";
       setTimeout(function () { btn.innerHTML = orig; }, 1600);
     }).catch(function () {});
   }

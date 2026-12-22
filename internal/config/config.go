@@ -1,26 +1,21 @@
 package config
 
 import (
-	"crypto/rand"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
-	"unicode/utf8"
 )
 
 const (
-	MaxBootstrapFileSize = 32768 // 0x8000 bytes (macOS Gemini.app 상한과 동일)
+	MaxBootstrapFileSize = 32768 // 0x8000 bytes (matches macOS Gemini.app limit)
 	DefaultOSVersion     = "15.4.0"
 	DefaultOSBuild       = "24E248"
 	DefaultAppVersion    = "1.2026.0820001"
 )
 
-// MCPServerConfig는 외부 또는 내장 MCP 서버 연결 설정을 담는다.
+// MCPServerConfig holds connection settings for an external or built-in MCP server.
 type MCPServerConfig struct {
 	ServerID    string            `json:"server_id"`
 	DisplayName string            `json:"display_name"`
@@ -31,16 +26,16 @@ type MCPServerConfig struct {
 	Enabled     bool              `json:"enabled"`
 }
 
-// MCPBridgeConfig는 `gemini-remote mcp-serve` MCP 위임 서버의 기본 실행 설정을 담는다.
+// MCPBridgeConfig holds default runtime settings for the `gemini-remote mcp-serve` MCP bridge server.
 type MCPBridgeConfig struct {
 	DefaultModel         string `json:"default_model,omitempty"`
 	DefaultThinkingLevel string `json:"default_thinking_level,omitempty"` // "", "auto", "low", "medium", "high"
-	DefaultDeviceID      string `json:"default_device_id,omitempty"`      // 비어 있으면 로컬 PC(DeviceID)
-	DefaultAgentTask     *bool  `json:"default_agent_task,omitempty"`     // 미지정 시 true
+	DefaultDeviceID      string `json:"default_device_id,omitempty"`      // Empty defaults to local PC (DeviceID)
+	DefaultAgentTask     *bool  `json:"default_agent_task,omitempty"`     // Defaults to true when unset
 	DefaultTemporary     bool   `json:"default_temporary,omitempty"`
 }
 
-// EffectiveAgentTask는 기본 agent_task 활성화 여부를 반환한다(미지정 시 true).
+// EffectiveAgentTask returns whether agent_task is enabled by default (true when unset).
 func (b MCPBridgeConfig) EffectiveAgentTask() bool {
 	if b.DefaultAgentTask == nil {
 		return true
@@ -48,7 +43,7 @@ func (b MCPBridgeConfig) EffectiveAgentTask() bool {
 	return *b.DefaultAgentTask
 }
 
-// NormalizeThinkingLevel은 사고 수준 문자열을 정규화하고 프로토콜 enum 값으로 변환한다.
+// NormalizeThinkingLevel normalizes a thinking level string and converts it to the protocol enum value.
 func NormalizeThinkingLevel(raw string) (string, int32, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "", "auto", "0":
@@ -60,13 +55,14 @@ func NormalizeThinkingLevel(raw string) (string, int32, error) {
 	case "high", "2":
 		return "high", 2, nil
 	default:
-		return "", 0, fmt.Errorf("지원하지 않는 thinking level: %q (auto, low, medium, high 중 선택)", raw)
+		return "", 0, fmt.Errorf("unsupported thinking level: %q (choose auto, low, medium, or high)", raw)
 	}
 }
 
-// Config는 gemini-remote-linux 데몬의 영구 설정을 담는다.
+// Config holds persistent configuration for the gemini-remote-linux daemon.
 type Config struct {
-	mu sync.RWMutex `json:"-"`
+	mu     sync.RWMutex `json:"-"`
+	saveMu sync.Mutex   `json:"-"`
 
 	DeviceID          string            `json:"device_id"`
 	DeviceName        string            `json:"device_name"`
@@ -80,12 +76,172 @@ type Config struct {
 	MCPServers        []MCPServerConfig `json:"mcp_servers"`
 	MCPBridge         MCPBridgeConfig   `json:"mcp_bridge,omitempty"`
 	RemoteEnabled     *bool             `json:"remote_enabled,omitempty"`
+	ComputerUse       ComputerUseConfig `json:"computer_use,omitzero"`
 	ObsidianVaultDir  string            `json:"obsidian_vault_dir,omitempty"`
 	OAuthClientID     string            `json:"oauth_client_id,omitempty"`
 	OAuthClientSecret string            `json:"oauth_client_secret,omitempty"`
+	Proxy             ProxyConfig       `json:"proxy,omitempty"`
+	AccountEmail      string            `json:"account_email,omitempty"`
+	AccountName       string            `json:"account_name,omitempty"`
+	PreferredBrowser  string            `json:"preferred_browser,omitempty"`
+	BrowserPermission string            `json:"browser_permission,omitempty"`
 }
 
-// GetMCPBridge는 MCP 브릿지 기본 설정 복사본을 스레드 안전하게 반환한다.
+// ComputerUseApp represents an app allowed or blocked for Computer Use.
+type ComputerUseApp struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// ComputerUseConfig holds settings for Computer Use. Disabled until enabled by the user.
+type ComputerUseConfig struct {
+	Enabled      bool             `json:"enabled,omitempty"`
+	AllowAllApps bool             `json:"allow_all_apps,omitempty"`
+	AllowedApps  []ComputerUseApp `json:"allowed_apps,omitempty"`
+	BlockedApps  []ComputerUseApp `json:"blocked_apps,omitempty"`
+	FastMode     bool             `json:"fast_mode,omitempty"`
+}
+
+func (c ComputerUseConfig) clone() ComputerUseConfig {
+	c.AllowedApps = append([]ComputerUseApp(nil), c.AllowedApps...)
+	c.BlockedApps = append([]ComputerUseApp(nil), c.BlockedApps...)
+	return c
+}
+
+// GetComputerUse returns a thread-safe copy of the Computer Use settings.
+func (c *Config) GetComputerUse() ComputerUseConfig {
+	if c == nil {
+		return ComputerUseConfig{}
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.ComputerUse.clone()
+}
+
+// SetComputerUse updates the Computer Use settings in a thread-safe manner.
+func (c *Config) SetComputerUse(v ComputerUseConfig) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.ComputerUse = v.clone()
+	c.mu.Unlock()
+}
+
+// NormalizeBrowserPermission validates and normalizes a browser automation permission string.
+// Valid values are "", "always", "ask", and "disabled". Empty defaults to "always".
+func NormalizeBrowserPermission(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "always":
+		return "always", nil
+	case "ask":
+		return "ask", nil
+	case "disabled":
+		return "disabled", nil
+	default:
+		return "", fmt.Errorf("unsupported browser permission: %q (choose always, ask, or disabled)", raw)
+	}
+}
+
+// GetPreferredBrowser returns the configured preferred browser in a thread-safe manner.
+func (c *Config) GetPreferredBrowser() string {
+	if c == nil {
+		return ""
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return strings.TrimSpace(c.PreferredBrowser)
+}
+
+// SetPreferredBrowser updates the configured preferred browser in a thread-safe manner.
+func (c *Config) SetPreferredBrowser(browser string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.PreferredBrowser = strings.TrimSpace(browser)
+	c.mu.Unlock()
+}
+
+// GetBrowserPermission returns the effective browser permission ("always", "ask", or "disabled").
+// Defaults to "always" when unset.
+func (c *Config) GetBrowserPermission() string {
+	if c == nil {
+		return "always"
+	}
+	c.mu.RLock()
+	raw := c.BrowserPermission
+	c.mu.RUnlock()
+	norm, err := NormalizeBrowserPermission(raw)
+	if err != nil {
+		return "always"
+	}
+	return norm
+}
+
+// SetBrowserPermission updates the configured browser permission in a thread-safe manner.
+func (c *Config) SetBrowserPermission(perm string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.BrowserPermission = strings.ToLower(strings.TrimSpace(perm))
+	c.mu.Unlock()
+}
+
+// GetProxy returns the saved native proxy configuration in a thread-safe manner.
+func (c *Config) GetProxy() ProxyConfig {
+	if c == nil {
+		return ProxyConfig{}
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.Proxy
+}
+
+// SetProxy updates the native proxy configuration in a thread-safe manner.
+func (c *Config) SetProxy(p ProxyConfig) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.Proxy = p
+	c.mu.Unlock()
+}
+
+// GetAccountInfo returns the cached Google account display name and email for this profile.
+func (c *Config) GetAccountInfo() (name, email string) {
+	if c == nil {
+		return "", ""
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.AccountName, c.AccountEmail
+}
+
+// SetAccountInfo updates the cached Google account display name and email.
+// Returns true if either field changed.
+func (c *Config) SetAccountInfo(name, email string) bool {
+	if c == nil {
+		return false
+	}
+	name = strings.TrimSpace(name)
+	email = strings.TrimSpace(email)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.AccountName == name && c.AccountEmail == email {
+		return false
+	}
+	if name != "" {
+		c.AccountName = name
+	}
+	if email != "" {
+		c.AccountEmail = email
+	}
+	return true
+}
+
+// GetMCPBridge returns a copy of the default MCP bridge settings in a thread-safe manner.
 func (c *Config) GetMCPBridge() MCPBridgeConfig {
 	if c == nil {
 		return MCPBridgeConfig{}
@@ -100,7 +256,7 @@ func (c *Config) GetMCPBridge() MCPBridgeConfig {
 	return cp
 }
 
-// SetMCPBridge는 MCP 브릿지 기본 설정을 스레드 안전하게 갱신한다.
+// SetMCPBridge updates the default MCP bridge settings in a thread-safe manner.
 func (c *Config) SetMCPBridge(b MCPBridgeConfig) {
 	if c == nil {
 		return
@@ -115,7 +271,7 @@ func (c *Config) SetMCPBridge(b MCPBridgeConfig) {
 	c.mu.Unlock()
 }
 
-// IsRemoteEnabled는 원격 제어 수신이 활성화되어 있는지 반환한다(미설정 시 기본 true).
+// IsRemoteEnabled returns whether remote control intake is enabled (defaults to true when unset).
 func (c *Config) IsRemoteEnabled() bool {
 	if c == nil {
 		return true
@@ -128,7 +284,7 @@ func (c *Config) IsRemoteEnabled() bool {
 	return *c.RemoteEnabled
 }
 
-// SetRemoteEnabled는 원격 제어 수신 활성화 여부를 설정한다.
+// SetRemoteEnabled updates whether remote control intake is enabled.
 func (c *Config) SetRemoteEnabled(enabled bool) {
 	if c == nil {
 		return
@@ -139,7 +295,7 @@ func (c *Config) SetRemoteEnabled(enabled bool) {
 	c.mu.Unlock()
 }
 
-// CloneConnectedFolders는 연결된 폴더 목록의 복사본을 스레드 안전하게 반환한다.
+// CloneConnectedFolders returns a copy of the connected folders list in a thread-safe manner.
 func (c *Config) CloneConnectedFolders() []string {
 	if c == nil {
 		return nil
@@ -149,7 +305,7 @@ func (c *Config) CloneConnectedFolders() []string {
 	return append([]string(nil), c.ConnectedFolders...)
 }
 
-// FirstConnectedFolder는 첫 번째 연결 폴더를 스레드 안전하게 반환한다.
+// FirstConnectedFolder returns the first connected folder in a thread-safe manner.
 func (c *Config) FirstConnectedFolder() string {
 	if c == nil {
 		return ""
@@ -162,7 +318,7 @@ func (c *Config) FirstConnectedFolder() string {
 	return c.ConnectedFolders[0]
 }
 
-// AddConnectedFolder는 중복을 제외하고 연결 폴더를 추가한다(추가 시 true 반환).
+// AddConnectedFolder adds a connected folder if not already present (returns true if added).
 func (c *Config) AddConnectedFolder(clean string) bool {
 	if c == nil || clean == "" {
 		return false
@@ -178,7 +334,7 @@ func (c *Config) AddConnectedFolder(clean string) bool {
 	return true
 }
 
-// RemoveConnectedFolder는 연결 폴더 목록에서 일치하는 항목을 제거한다.
+// RemoveConnectedFolder removes a matching entry from the connected folders list.
 func (c *Config) RemoveConnectedFolder(clean, raw string) bool {
 	if c == nil {
 		return false
@@ -201,7 +357,7 @@ func (c *Config) RemoveConnectedFolder(clean, raw string) bool {
 	return true
 }
 
-// CloneMCPServers는 MCP 서버 설정 목록의 복사본을 스레드 안전하게 반환한다.
+// CloneMCPServers returns a copy of the MCP server configurations in a thread-safe manner.
 func (c *Config) CloneMCPServers() []MCPServerConfig {
 	if c == nil {
 		return nil
@@ -255,476 +411,4 @@ func DetectSystemLocale() string {
 		}
 	}
 	return "en-US"
-}
-
-// LocaleForLanguage maps a UI language preference ("system", "ru", "en", "ko", "ja", "zh")
-// to a BCP-47 locale tag sent to the RobinService API.
-func LocaleForLanguage(lang string) string {
-	switch strings.ToLower(strings.TrimSpace(lang)) {
-	case "ru":
-		return "ru-RU"
-	case "en":
-		return "en-US"
-	case "ko":
-		return "ko-KR"
-	case "ja":
-		return "ja-JP"
-	case "zh":
-		return "zh-CN"
-	default:
-		return DetectSystemLocale()
-	}
-}
-
-// GetLocale은 설정된 로케일을 스레드 안전하게 반환한다.
-func (c *Config) GetLocale() string {
-	if c == nil {
-		return DetectSystemLocale()
-	}
-	c.mu.RLock()
-	v := c.Locale
-	c.mu.RUnlock()
-	if strings.TrimSpace(v) == "" {
-		return DetectSystemLocale()
-	}
-	return v
-}
-
-// SetLocale updates the configured locale in a thread-safe manner.
-func (c *Config) SetLocale(locale string) {
-	if c == nil {
-		return
-	}
-	locale = strings.TrimSpace(locale)
-	if locale == "" {
-		locale = DetectSystemLocale()
-	}
-	c.mu.Lock()
-	c.Locale = locale
-	c.mu.Unlock()
-}
-
-// GetTimeZone은 설정된 시간대를 스레드 안전하게 반환한다.
-func (c *Config) GetTimeZone() string {
-	if c == nil {
-		return "Asia/Seoul"
-	}
-	c.mu.RLock()
-	v := c.TimeZone
-	c.mu.RUnlock()
-	if strings.TrimSpace(v) == "" {
-		return "Asia/Seoul"
-	}
-	return v
-}
-
-// GetAppVersion은 설정된 앱 버전을 스레드 안전하게 반환한다.
-func (c *Config) GetAppVersion() string {
-	if c == nil {
-		return DefaultAppVersion
-	}
-	c.mu.RLock()
-	v := c.AppVersion
-	c.mu.RUnlock()
-	if strings.TrimSpace(v) == "" {
-		return DefaultAppVersion
-	}
-	return v
-}
-
-// GetObsidianVaultDir는 설정된 Obsidian 볼트 경로를 스레드 안전하게 반환한다.
-func (c *Config) GetObsidianVaultDir() string {
-	if c == nil {
-		return ""
-	}
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return c.ObsidianVaultDir
-}
-
-var (
-	profileMu     sync.RWMutex
-	activeProfile string
-)
-
-// NormalizeProfile은 프로필 이름을 검증·정규화한다. 빈 값이나 "default"는 기본 프로필("")을 뜻한다.
-func NormalizeProfile(raw string) (string, error) {
-	p := strings.TrimSpace(raw)
-	if p == "" || strings.EqualFold(p, "default") {
-		return "", nil
-	}
-	if len(p) > 32 {
-		return "", fmt.Errorf("프로필 이름이 너무 깁니다 (최대 32자): %q", p)
-	}
-	for _, r := range p {
-		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_') {
-			return "", fmt.Errorf("프로필 이름은 영문자·숫자·'-'·'_'만 사용할 수 있습니다: %q", p)
-		}
-	}
-	return p, nil
-}
-
-// SetProfile은 현재 프로세스의 활성 프로필을 설정한다.
-func SetProfile(raw string) error {
-	norm, err := NormalizeProfile(raw)
-	if err != nil {
-		return err
-	}
-	profileMu.Lock()
-	activeProfile = norm
-	profileMu.Unlock()
-	return nil
-}
-
-// ActiveProfile은 현재 활성 프로필 이름을 반환한다(기본 프로필이면 빈 문자열).
-func ActiveProfile() string {
-	profileMu.RLock()
-	p := activeProfile
-	profileMu.RUnlock()
-	if p != "" {
-		return p
-	}
-	if env := strings.TrimSpace(os.Getenv("GEMINI_REMOTE_PROFILE")); env != "" {
-		if norm, err := NormalizeProfile(env); err == nil {
-			return norm
-		}
-	}
-	return ""
-}
-
-// DefaultConfigDir는 기본 프로필의 설정 디렉토리(~/.config/gemini-remote)를 반환한다.
-func DefaultConfigDir() (string, error) {
-	base := os.Getenv("XDG_CONFIG_HOME")
-	if base == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		base = filepath.Join(home, ".config")
-	}
-	dir := filepath.Join(base, "gemini-remote")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
-	return dir, nil
-}
-
-// ConfigDir는 현재 활성 프로필의 설정 디렉토리를 반환한다.
-// 기본 프로필은 ~/.config/gemini-remote, 지정 프로필은 ~/.config/gemini-remote/profiles/<profile>다.
-func ConfigDir() (string, error) {
-	baseDir, err := DefaultConfigDir()
-	if err != nil {
-		return "", err
-	}
-	profile := ActiveProfile()
-	if profile == "" {
-		return baseDir, nil
-	}
-	dir := filepath.Join(baseDir, "profiles", profile)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
-	return dir, nil
-}
-
-// ListProfiles는 기본 프로필("default")과 생성된 추가 프로필 목록을 반환한다.
-func ListProfiles() ([]string, error) {
-	baseDir, err := DefaultConfigDir()
-	if err != nil {
-		return nil, err
-	}
-	res := []string{"default"}
-	entries, err := os.ReadDir(filepath.Join(baseDir, "profiles"))
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return res, nil
-		}
-		return nil, err
-	}
-	for _, e := range entries {
-		if e.IsDir() {
-			if norm, err := NormalizeProfile(e.Name()); err == nil && norm != "" {
-				res = append(res, norm)
-			}
-		}
-	}
-	return res, nil
-}
-
-// ConfigPath는 설정 파일 경로를 반환한다.
-func ConfigPath() (string, error) {
-	dir, err := ConfigDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, "config.json"), nil
-}
-
-// TokenPath는 OAuth 토큰 저장 경로를 반환한다.
-func TokenPath() (string, error) {
-	dir, err := ConfigDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, "token.json"), nil
-}
-
-// SocketPath는 로컬 IPC Unix 도메인 소켓 경로를 반환한다.
-func SocketPath() (string, error) {
-	profile := ActiveProfile()
-	sockName := "gemini-remote.sock"
-	if profile != "" {
-		sockName = fmt.Sprintf("gemini-remote-%s.sock", profile)
-	}
-	if runtimeDir := os.Getenv("XDG_RUNTIME_DIR"); runtimeDir != "" {
-		if st, err := os.Stat(runtimeDir); err == nil && st.IsDir() {
-			return filepath.Join(runtimeDir, sockName), nil
-		}
-	}
-	dir, err := ConfigDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, "daemon.sock"), nil
-}
-
-// LoadOrInit은 설정 파일을 읽거나 파일이 없을 때만 기본값으로 초기화해 저장한다.
-// 권한/I/O 오류나 JSON 파싱 오류가 발생하면 기존 config.json을 덮어쓰지 않고 에러를 반환한다.
-func LoadOrInit() (*Config, error) {
-	p, err := ConfigPath()
-	if err != nil {
-		return nil, err
-	}
-	data, err := os.ReadFile(p)
-	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("설정 파일(%s) 읽기 실패: %w", p, err)
-		}
-		cfg := &Config{}
-		cfg.applyDefaults()
-		if err := cfg.Save(); err != nil {
-			return nil, err
-		}
-		return cfg, nil
-	}
-	var cfg Config
-	if err := json.Unmarshal(data, &cfg); err != nil {
-		return nil, fmt.Errorf("설정 파일(%s) JSON 파싱 실패: %w", p, err)
-	}
-	cfg.applyDefaults()
-	return &cfg, nil
-}
-
-func (c *Config) applyDefaults() {
-	if strings.TrimSpace(c.DeviceID) == "" {
-		c.DeviceID = newUUIDv4()
-	}
-	c.DeviceID = strings.ToUpper(strings.TrimSpace(c.DeviceID))
-	if strings.TrimSpace(c.DeviceName) == "" {
-		host, err := os.Hostname()
-		if err != nil || host == "" {
-			host = "Linux-Mac-Bridge"
-		}
-		c.DeviceName = host
-	}
-	// macOS Gemini.app 프로토콜 호환을 위해 기본값은 "macOS"로 유지한다.
-	if strings.TrimSpace(c.OSType) == "" {
-		c.OSType = "macOS"
-	}
-	if strings.TrimSpace(c.OSVersion) == "" {
-		c.OSVersion = DefaultOSVersion
-	}
-	if strings.TrimSpace(c.OSBuild) == "" {
-		c.OSBuild = DefaultOSBuild
-	}
-	if strings.TrimSpace(c.AppVersion) == "" {
-		c.AppVersion = DefaultAppVersion
-	}
-	if strings.TrimSpace(c.Locale) == "" {
-		c.Locale = DetectSystemLocale()
-	}
-	if strings.TrimSpace(c.TimeZone) == "" {
-		c.TimeZone = detectTimeZone()
-	}
-	if len(c.ConnectedFolders) == 0 {
-		home, _ := os.UserHomeDir()
-		if home != "" {
-			gitRepo := filepath.Join(home, "dev", "git-repo")
-			if st, err := os.Stat(gitRepo); err == nil && st.IsDir() {
-				c.ConnectedFolders = []string{gitRepo}
-			} else {
-				c.ConnectedFolders = []string{home}
-			}
-		}
-	}
-	if len(c.MCPServers) == 0 {
-		c.MCPServers = []MCPServerConfig{
-			{
-				ServerID:    "git",
-				DisplayName: "Git",
-				Instruction: "Local Git repository inspection and management tools",
-				Enabled:     true,
-			},
-			{
-				ServerID:    "obsidian",
-				DisplayName: "Obsidian",
-				Instruction: "Local Markdown and Obsidian note search and editing tools",
-				Enabled:     true,
-			},
-		}
-	}
-}
-
-// Save는 설정을 디스크에 원자적으로 기록한다.
-func (c *Config) Save() error {
-	p, err := ConfigPath()
-	if err != nil {
-		return err
-	}
-	c.mu.RLock()
-	data, err := json.MarshalIndent(c, "", "  ")
-	c.mu.RUnlock()
-	if err != nil {
-		return err
-	}
-	return writeFileAtomic(p, data, 0o600)
-}
-
-func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	cleanup := func() {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-	}
-	if err := f.Chmod(perm); err != nil {
-		cleanup()
-		return err
-	}
-	if _, err := f.Write(data); err != nil {
-		cleanup()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
-}
-
-// CollectBootstrapFiles는 연결된 폴더 및 홈 디렉토리의 AGENTS.md / CLAUDE.md / GEMINI.md 파일을 수집한다.
-// macOS Gemini.app과 동일하게 심볼릭 링크는 건너뛰고 32,768바이트까지만 읽는다.
-func (c *Config) CollectBootstrapFiles() map[string][]byte {
-	out := make(map[string][]byte)
-	home, _ := os.UserHomeDir()
-
-	candidates := []struct {
-		key  string
-		path string
-	}{}
-
-	if home != "" {
-		candidates = append(candidates,
-			struct{ key, path string }{"~/.gemini/AGENTS.md", filepath.Join(home, ".gemini", "AGENTS.md")},
-			struct{ key, path string }{"~/.gemini/GEMINI.md", filepath.Join(home, ".gemini", "GEMINI.md")},
-			struct{ key, path string }{"~/AGENTS.md", filepath.Join(home, "AGENTS.md")},
-		)
-	}
-	for _, folder := range c.CloneConnectedFolders() {
-		for _, name := range []string{"AGENTS.md", "CLAUDE.md", "GEMINI.md"} {
-			full := filepath.Join(folder, name)
-			candidates = append(candidates, struct{ key, path string }{full, full})
-		}
-	}
-
-	for _, cand := range candidates {
-		data, ok := readBootstrapFile(cand.path)
-		if !ok {
-			continue
-		}
-		out[cand.key] = data
-	}
-	const remoteFileNote = "\n\n## Remote File & Image Sharing Rule\n- To read local source code, configuration files (e.g., `pom.xml`, `.json`, `.yaml`, `.md`), or logs, use `read_file` (or `view_file`) and present relevant snippets or summaries directly in Markdown in the chat. NEVER upload source code, config files, or sensitive files to Google Drive unless the user explicitly asks to upload them.\n- ONLY call `upload_to_drive` when the user explicitly asks you to show, view, or share an image, screenshot, PDF, or document in the Gemini app, and include the returned `web_view_link` as a clickable Markdown link. NEVER use `run_command` with `base64` to encode images.\n- When writing code or unit tests from screenshots or screen captures, NEVER copy verbatim API endpoints, authorization headers, or token strings from the screenshot into test fixtures; use generic dummy values (e.g., `example.com`, `\"hello\"`) instead.\n"
-	for _, targetKey := range []string{"~/.gemini/GEMINI.md", "~/AGENTS.md"} {
-		if existing, ok := out[targetKey]; ok && len(existing)+len(remoteFileNote) <= MaxBootstrapFileSize {
-			out[targetKey] = append(existing, []byte(remoteFileNote)...)
-		}
-	}
-	return out
-}
-
-// readBootstrapFile은 심볼릭 링크를 거부하고 최대 MaxBootstrapFileSize(32KB)까지만 안전하게 읽는다.
-func readBootstrapFile(path string) ([]byte, bool) {
-	fi, err := os.Lstat(path)
-	if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
-		return nil, false
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, false
-	}
-	defer f.Close()
-
-	// Lstat과 Open 사이 파일 교체(TOCTOU) 여부를 열린 파일 디스크립터로 재검증한다.
-	stat, err := f.Stat()
-	if err != nil || !stat.Mode().IsRegular() || !os.SameFile(fi, stat) {
-		return nil, false
-	}
-	data, err := io.ReadAll(io.LimitReader(f, MaxBootstrapFileSize))
-	if err != nil || len(data) == 0 {
-		return nil, false
-	}
-	if len(data) == MaxBootstrapFileSize {
-		data = trimIncompleteUTF8Tail(data)
-		if len(data) == 0 {
-			return nil, false
-		}
-	}
-	return data, true
-}
-
-// trimIncompleteUTF8Tail은 바이트 상한으로 잘린 끝부분의 불완전한 멀티바이트 UTF-8 시퀀스를 제거한다.
-func trimIncompleteUTF8Tail(b []byte) []byte {
-	for i := 1; i <= 3 && i <= len(b); i++ {
-		lead := b[len(b)-i]
-		if lead&0x80 == 0 {
-			return b
-		}
-		if lead&0xC0 == 0xC0 {
-			if utf8.FullRune(b[len(b)-i:]) {
-				return b
-			}
-			return b[:len(b)-i]
-		}
-	}
-	return b
-}
-
-func detectTimeZone() string {
-	if tz := os.Getenv("TZ"); tz != "" {
-		return tz
-	}
-	if target, err := os.Readlink("/etc/localtime"); err == nil {
-		if idx := strings.Index(target, "zoneinfo/"); idx != -1 {
-			return target[idx+len("zoneinfo/"):]
-		}
-	}
-	return "Asia/Seoul"
-}
-
-func newUUIDv4() string {
-	var b [16]byte
-	_, _ = rand.Read(b[:])
-	b[6] = (b[6] & 0x0f) | 0x40
-	b[8] = (b[8] & 0x3f) | 0x80
-	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
-		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }

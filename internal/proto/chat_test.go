@@ -1,24 +1,23 @@
 package proto
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 )
 
 func TestEncodeProcessQueryFramesAndDecodeResponse(t *testing.T) {
-	meta := EncodeChatRequestMetadata("ko-KR", "Asia/Seoul", "test-device-id")
+	meta := EncodeChatRequestMetadata("en-US", "UTC", "test-device-id")
 	f1, f2, f3 := EncodeProcessQueryFrames(meta, ChatQueryParams{
-		Text:           "안녕하세요",
+		Text:           "Hello",
 		ConversationID: "c_123",
 		Temporary:      true,
 	})
 
-	// Frame 1: turn_sequence_number(1)=1, ProcessQueryInitialRequest(1000) 내부에 1001/1004/1010 중첩 확인
+	// Frame 1: turn_sequence_number(1)=1, verify 1001/1004/1010 are nested inside ProcessQueryInitialRequest(1000)
 	p1, err := ParseFields(f1)
 	if err != nil {
-		t.Fatalf("Frame 1 파싱 실패: %v", err)
+		t.Fatalf("failed to parse Frame 1: %v", err)
 	}
 	var initBytes []byte
 	for _, f := range p1 {
@@ -27,11 +26,11 @@ func TestEncodeProcessQueryFramesAndDecodeResponse(t *testing.T) {
 		}
 	}
 	if len(initBytes) == 0 {
-		t.Fatalf("Frame 1에 ext 1000(initial) 누락")
+		t.Fatalf("Frame 1 missing ext 1000 (initial)")
 	}
 	initFields, err := ParseFields(initBytes)
 	if err != nil {
-		t.Fatalf("InitialRequest 파싱 실패: %v", err)
+		t.Fatalf("failed to parse InitialRequest: %v", err)
 	}
 	seen := map[uint32]bool{}
 	for _, f := range initFields {
@@ -39,14 +38,14 @@ func TestEncodeProcessQueryFramesAndDecodeResponse(t *testing.T) {
 	}
 	for _, reqExt := range []uint32{1, extClientGenerateFeature, extPrefetchInputFeature, extHalfCloseFeature} {
 		if !seen[reqExt] {
-			t.Fatalf("InitialRequest에 필수 필드/확장 %d 누락", reqExt)
+			t.Fatalf("InitialRequest missing required field/extension %d", reqExt)
 		}
 	}
 
-	// Frame 2: PrefetchInputRequest(1007).query(1) == "안녕하세요"
+	// Frame 2: PrefetchInputRequest(1007).query(1) == "Hello"
 	p2, err := ParseFields(f2)
 	if err != nil {
-		t.Fatalf("Frame 2 파싱 실패: %v", err)
+		t.Fatalf("failed to parse Frame 2: %v", err)
 	}
 	var gotQuery string
 	for _, f := range p2 {
@@ -59,14 +58,14 @@ func TestEncodeProcessQueryFramesAndDecodeResponse(t *testing.T) {
 			}
 		}
 	}
-	if gotQuery != "안녕하세요" {
-		t.Fatalf("Frame 2 질의 불일치: got=%q", gotQuery)
+	if gotQuery != "Hello" {
+		t.Fatalf("Frame 2 query mismatch: got=%q", gotQuery)
 	}
 
 	// Frame 3: PrefetchInputRequest(1007).commit(2) == Empty (WireBytes, len 0)
 	p3, err := ParseFields(f3)
 	if err != nil {
-		t.Fatalf("Frame 3 파싱 실패: %v", err)
+		t.Fatalf("failed to parse Frame 3: %v", err)
 	}
 	var commitFound bool
 	for _, f := range p3 {
@@ -80,14 +79,14 @@ func TestEncodeProcessQueryFramesAndDecodeResponse(t *testing.T) {
 		}
 	}
 	if !commitFound {
-		t.Fatalf("Frame 3에 Empty commit(field 2, WireBytes) 누락")
+		t.Fatalf("Frame 3 missing Empty commit (field 2, WireBytes)")
 	}
 
-	// ProcessQueryResponse 디코딩 검증
+	// Verify ProcessQueryResponse decoding
 	dt := NewBuilder()
-	dt.AppendString(1, "반갑습니다!")
+	dt.AppendString(1, "Nice to meet you!")
 	thDt := NewBuilder()
-	thDt.AppendString(1, "인사말 작성 중")
+	thDt.AppendString(1, "Drafting greeting")
 	th := NewBuilder()
 	th.AppendMessage(1, thDt.Bytes())
 	mr := NewBuilder()
@@ -101,7 +100,7 @@ func TestEncodeProcessQueryFramesAndDecodeResponse(t *testing.T) {
 	ids.AppendString(2, "r_xyz")
 
 	tu := NewBuilder()
-	tu.AppendString(1, "인사 대화")
+	tu.AppendString(1, "Greeting Chat")
 
 	cgr := NewBuilder()
 	cgr.AppendMessage(1, mr.Bytes())
@@ -118,17 +117,17 @@ func TestEncodeProcessQueryFramesAndDecodeResponse(t *testing.T) {
 
 	chunks, err := DecodeProcessQueryResponseFrame(respFrame.Bytes())
 	if err != nil || len(chunks) != 1 {
-		t.Fatalf("응답 디코딩 실패: chunks=%d err=%v", len(chunks), err)
+		t.Fatalf("response decode failed: chunks=%d err=%v", len(chunks), err)
 	}
 	c := chunks[0]
 	if c.ConversationID != "c_abc" || c.RequestID != "r_xyz" || c.ResponseID != "rc_1" ||
-		c.Text != "반갑습니다!" || c.Thoughts != "인사말 작성 중" || c.Title != "인사 대화" || !c.TreeCompleted {
-		t.Fatalf("디코딩 결과 불일치: %+v", c)
+		c.Text != "Nice to meet you!" || c.Thoughts != "Drafting greeting" || c.Title != "Greeting Chat" || !c.TreeCompleted {
+		t.Fatalf("unexpected decode result: %+v", c)
 	}
 }
 
 func TestDecodeConversationTurnRichFields(t *testing.T) {
-	// 사용자 첨부 이미지 (SavedUserQuery.f5.f4)
+	// User-attached image (SavedUserQuery.f5.f4)
 	dim := NewBuilder()
 	dim.AppendInt32(1, 485)
 	dim.AppendInt32(2, 1000)
@@ -143,13 +142,13 @@ func TestDecodeConversationTurnRichFields(t *testing.T) {
 	attList.AppendMessage(4, attItem.Bytes())
 
 	uq := NewBuilder()
-	uq.AppendString(1, "이미지 편집해줘")
+	uq.AppendString(1, "Edit this image")
 	uq.AppendMessage(5, attList.Bytes())
 
 	savedReq := NewBuilder()
 	savedReq.AppendMessage(1, uq.Bytes())
 
-	// Canvas 아티팩트 (ModelResponse.f13)
+	// Canvas artifact (ModelResponse.f13)
 	artMeta := NewBuilder()
 	artMeta.AppendString(1, "c_1_demo.tsx")
 	artMeta.AppendString(13, "react")
@@ -171,12 +170,12 @@ func TestDecodeConversationTurnRichFields(t *testing.T) {
 
 	mr := NewBuilder()
 	mr.AppendString(1, "rc_10")
-	mr.AppendString(4, "결과입니다.\nhttp://googleusercontent.com/immersive_entry_chip/0")
+	mr.AppendString(4, "Here is the result.\nhttp://googleusercontent.com/immersive_entry_chip/0")
 	mr.AppendMessage(13, art.Bytes())
 
-	// 예약 작업 제목 (StatusUpdateResponse.f13.f9)
+	// Scheduled task title (StatusUpdateResponse.f13.f9)
 	remy := NewBuilder()
-	remy.AppendString(9, "일일 브리핑")
+	remy.AppendString(9, "Daily Briefing")
 	st := NewBuilder()
 	st.AppendMessage(13, remy.Bytes())
 
@@ -204,42 +203,42 @@ func TestDecodeConversationTurnRichFields(t *testing.T) {
 
 	decoded, err := DecodeListConversationTurnsResponse(resp.Bytes())
 	if err != nil || len(decoded.Turns) != 1 {
-		t.Fatalf("턴 디코딩 실패: turns=%d err=%v", len(decoded.Turns), err)
+		t.Fatalf("turn decode failed: turns=%d err=%v", len(decoded.Turns), err)
 	}
 	got := decoded.Turns[0]
 	if len(got.UserAttachments) != 1 || got.UserAttachments[0].Name != "sample.jpg" ||
 		got.UserAttachments[0].Width != 485 || got.UserAttachments[0].Height != 1000 {
-		t.Fatalf("사용자 첨부 디코딩 불일치: %+v", got.UserAttachments)
+		t.Fatalf("user attachment decode mismatch: %+v", got.UserAttachments)
 	}
 	if len(got.Artifacts) != 1 || got.Artifacts[0].Title != "Demo Canvas App" ||
 		got.Artifacts[0].Language != "react" || got.Artifacts[0].Content == "" ||
 		got.Artifacts[0].URL == "" {
-		t.Fatalf("Canvas 아티팩트 디코딩 불일치: %+v", got.Artifacts)
+		t.Fatalf("Canvas artifact decode mismatch: %+v", got.Artifacts)
 	}
-	if !got.IsScheduledRun || got.ScheduledTitle != "일일 브리핑" || !got.Aborted {
-		t.Fatalf("예약/중단 메타 디코딩 불일치: sched=%v title=%q aborted=%v", got.IsScheduledRun, got.ScheduledTitle, got.Aborted)
+	if !got.IsScheduledRun || got.ScheduledTitle != "Daily Briefing" || !got.Aborted {
+		t.Fatalf("schedule/aborted metadata mismatch: sched=%v title=%q aborted=%v", got.IsScheduledRun, got.ScheduledTitle, got.Aborted)
 	}
 }
 
 func TestCleanToolStatusTextAndDedup(t *testing.T) {
-	got := cleanToolStatusText("{tool_logo_placeholder} {tool_name_placeholder}에 연결 중", "YouTube")
-	if got != "YouTube에 연결 중" {
-		t.Fatalf("플레이스홀더 정제 실패: %q", got)
+	got := cleanToolStatusText("{tool_logo_placeholder} Connecting to {tool_name_placeholder}", "YouTube")
+	if got != "Connecting to YouTube" {
+		t.Fatalf("placeholder cleanup failed: %q", got)
 	}
 
 	deduped := dedupToolActivities([]RemoteToolActivity{
-		{Name: "YouTube", Action: "YouTube에 연결 중"},
-		{Name: "YouTube", Action: "YouTube에 연결 중"},
-		{Name: "Google Search", Action: "검색 중"},
+		{Name: "YouTube", Action: "Connecting to YouTube"},
+		{Name: "YouTube", Action: "Connecting to YouTube"},
+		{Name: "Google Search", Action: "Searching"},
 	})
 	if len(deduped) != 2 {
-		t.Fatalf("중복 도구 활동 제거 실패: %+v", deduped)
+		t.Fatalf("failed to deduplicate tool activities: %+v", deduped)
 	}
 }
 
 func TestEncodeAndDecodeDriveAttachment(t *testing.T) {
 	f1, f2, f3 := EncodeProcessQueryFrames(nil, ChatQueryParams{
-		Text: "드라이브 파일 분석",
+		Text: "Analyze Drive file",
 		Attachments: []ChatAttachment{
 			{
 				Name:            "report.pdf",
@@ -249,10 +248,10 @@ func TestEncodeAndDecodeDriveAttachment(t *testing.T) {
 		},
 	})
 	if len(f1) == 0 || len(f2) == 0 || len(f3) == 0 {
-		t.Fatal("프레임 인코딩 실패")
+		t.Fatal("frame encoding failed")
 	}
 
-	// SavedUserAttachments (field 5: DriveFile) 디코딩 검증
+	// Verify SavedUserAttachments (field 5: DriveFile) decoding
 	df := NewBuilder()
 	df.AppendString(1, "1abcDEF_drive_id")
 	df.AppendString(2, "report.pdf")
@@ -263,22 +262,22 @@ func TestEncodeAndDecodeDriveAttachment(t *testing.T) {
 
 	decoded := decodeSavedUserAttachments(att.Bytes())
 	if len(decoded) != 1 {
-		t.Fatalf("드라이브 첨부 디코딩 개수 불일치: %+v", decoded)
+		t.Fatalf("Drive attachment count mismatch: %+v", decoded)
 	}
 	wantURL := "https://drive.google.com/file/d/1abcDEF_drive_id/view"
 	if decoded[0].URL != wantURL || decoded[0].Name != "report.pdf" || decoded[0].MimeType != "application/pdf" {
-		t.Fatalf("드라이브 첨부 디코딩 값 불일치: %+v", decoded[0])
+		t.Fatalf("Drive attachment value mismatch: %+v", decoded[0])
 	}
 }
 
 func TestDecodeModelResponseExtractsFollowUpAndElicitations(t *testing.T) {
-	displayRaw := "오늘 파주는 맑고 쌀쌀합니다.\n\n" +
-		`<FollowUp label="옷차림 가이드를 정리해 드릴까요?" query="파주 날씨에 맞는 옷차림 가이드를 정리해 주세요."/>` + "\n\n" +
-		`<ElicitationsGroup message="추가로 살펴볼 수 있는 내용입니다:">` + "\n" +
-		`  <Elicitation label="기온별 옷차림 기준표" query="기온별 추천 옷차림 기준표를 만들어 주세요."/>` + "\n" +
-		`  <Elicitation label="11월 평년 기후 특징" query="파주시 11월 평년 기후 특징을 알려 주세요."/>` + "\n" +
+	displayRaw := "Today in Paju it is clear and crisp.\n\n" +
+		`<FollowUp label="Would you like an outfit guide?" query="Put together an outfit guide for Paju weather."/>` + "\n\n" +
+		`<ElicitationsGroup message="More topics to explore:">` + "\n" +
+		`  <Elicitation label="Outfit chart by temperature" query="Create a recommended outfit chart by temperature."/>` + "\n" +
+		`  <Elicitation label="Average November climate" query="Tell me about Paju's average November climate."/>` + "\n" +
 		`</ElicitationsGroup>`
-	cleanRaw := "오늘 파주는 맑고 쌀쌀합니다.\n\n옷차림 가이드를 정리해 드릴까요?\n\n추가로 살펴볼 수 있는 내용입니다:\n기온별 옷차림 기준표\n11월 평년 기후 특징"
+	cleanRaw := "Today in Paju it is clear and crisp.\n\nWould you like an outfit guide?\n\nMore topics to explore:\nOutfit chart by temperature\nAverage November climate"
 
 	dt := NewBuilder()
 	dt.AppendString(1, displayRaw)
@@ -288,30 +287,30 @@ func TestDecodeModelResponseExtractsFollowUpAndElicitations(t *testing.T) {
 	mr.AppendString(4, cleanRaw)
 
 	got := decodeModelResponse(mr.Bytes())
-	if got.Text != "오늘 파주는 맑고 쌀쌀합니다." {
-		t.Fatalf("후속 태그 분리 후 본문 불일치: %q", got.Text)
+	if got.Text != "Today in Paju it is clear and crisp." {
+		t.Fatalf("body text mismatch after stripping follow-up tags: %q", got.Text)
 	}
-	if got.FollowUp == nil || got.FollowUp.Label != "옷차림 가이드를 정리해 드릴까요?" ||
-		got.FollowUp.Query != "파주 날씨에 맞는 옷차림 가이드를 정리해 주세요." {
-		t.Fatalf("FollowUp 파싱 불일치: %+v", got.FollowUp)
+	if got.FollowUp == nil || got.FollowUp.Label != "Would you like an outfit guide?" ||
+		got.FollowUp.Query != "Put together an outfit guide for Paju weather." {
+		t.Fatalf("FollowUp parse mismatch: %+v", got.FollowUp)
 	}
-	if got.Elicitations == nil || got.Elicitations.Message != "추가로 살펴볼 수 있는 내용입니다:" ||
-		len(got.Elicitations.Items) != 2 || got.Elicitations.Items[1].Label != "11월 평년 기후 특징" {
-		t.Fatalf("ElicitationsGroup 파싱 불일치: %+v", got.Elicitations)
+	if got.Elicitations == nil || got.Elicitations.Message != "More topics to explore:" ||
+		len(got.Elicitations.Items) != 2 || got.Elicitations.Items[1].Label != "Average November climate" {
+		t.Fatalf("ElicitationsGroup parse mismatch: %+v", got.Elicitations)
 	}
 
-	// 스트리밍 도중 미완성 꼬리 태그가 본문에 원시 XML로 노출되지 않아야 한다.
-	partial := "답변 본문입니다.\n\n<ElicitationsGroup message=\"추가 탐색\">\n  <Elicitation label=\"항목"
+	// Incomplete trailing tags during streaming must not be exposed as raw XML.
+	partial := "Here is the answer.\n\n<ElicitationsGroup message=\"More topics\">\n  <Elicitation label=\"Item"
 	cleaned, fu, el, had := extractInteractiveSuggestions(partial)
-	if !had || fu != nil || el != nil || cleaned != "답변 본문입니다." {
-		t.Fatalf("스트리밍 미완성 태그 마스킹 실패: cleaned=%q fu=%+v el=%+v had=%v", cleaned, fu, el, had)
+	if !had || fu != nil || el != nil || cleaned != "Here is the answer." {
+		t.Fatalf("failed to mask incomplete streaming tag: cleaned=%q fu=%+v el=%+v had=%v", cleaned, fu, el, had)
 	}
 }
 
 func TestDecodeModelResponsePreservesLiteralTagsInCodeAndProse(t *testing.T) {
-	body := "- `internal/proto/chat.go`: 응답 본문에서 `<FollowUp>`·`<ElicitationsGroup>` 태그를 분리합니다.\n\n" +
-		"```xml\n<ElicitationsGroup message=\"예시\">\n  <Elicitation label=\"A\" query=\"A\"/>\n</ElicitationsGroup>\n```\n\n" +
-		"문장 중 <ElicitationsGroup> 언급도 그대로 유지되어야 합니다."
+	body := "- `internal/proto/chat.go`: strips `<FollowUp>` and `<ElicitationsGroup>` tags from response bodies.\n\n" +
+		"```xml\n<ElicitationsGroup message=\"Example\">\n  <Elicitation label=\"A\" query=\"A\"/>\n</ElicitationsGroup>\n```\n\n" +
+		"Mentions of <ElicitationsGroup> in prose should also remain intact."
 
 	dt := NewBuilder()
 	dt.AppendString(1, body)
@@ -323,25 +322,25 @@ func TestDecodeModelResponsePreservesLiteralTagsInCodeAndProse(t *testing.T) {
 
 	got := decodeModelResponse(mr.Bytes())
 	if got.Text != body {
-		t.Fatalf("코드/산문 속 리터럴 태그가 잘렸습니다:\ngot =%q\nwant=%q", got.Text, body)
+		t.Fatalf("literal tags in code/prose were truncated:\ngot =%q\nwant=%q", got.Text, body)
 	}
 	if got.FollowUp != nil || got.Elicitations != nil {
-		t.Fatalf("코드 속 예시 태그가 실제 후속 제안으로 오인되었습니다: followUp=%+v elicitations=%+v", got.FollowUp, got.Elicitations)
+		t.Fatalf("example tags in code were mistaken for real suggestions: followUp=%+v elicitations=%+v", got.FollowUp, got.Elicitations)
 	}
 
-	// 스트리밍 중간 청크(CompletenessPartial)에서도 백틱 인라인 코드 뒤 텍스트가 잘리지 않아야 한다.
+	// During partial streaming chunks (CompletenessPartial), text after inline backtick code must not be truncated.
 	mrPartial := NewBuilder()
 	mrPartial.AppendString(1, "rc_partial_literal")
 	mrPartial.AppendMessage(2, dt.Bytes())
 	mrPartial.AppendInt32(19, CompletenessPartial)
 	gotPartial := decodeModelResponse(mrPartial.Bytes())
 	if gotPartial.Text != body {
-		t.Fatalf("부분 스트리밍 중 코드/산문 속 리터럴 태그가 잘렸습니다:\ngot =%q\nwant=%q", gotPartial.Text, body)
+		t.Fatalf("literal tags in code/prose were truncated during partial streaming:\ngot =%q\nwant=%q", gotPartial.Text, body)
 	}
 }
 
 func TestMarkdownCodeRangesLinearOnUnclosedBackticks(t *testing.T) {
-	// 1) 닫히지 않은 증가 길이 백틱 런이 대량 반복되는 병적 입력(기존 O(N^2) 유발 케이스)
+	// 1) Pathological input with repeated unclosed increasing-length backtick runs (previously O(N^2))
 	var b strings.Builder
 	for k := 1; k <= 350; k++ {
 		b.WriteString(strings.Repeat("`", k))
@@ -353,118 +352,66 @@ func TestMarkdownCodeRangesLinearOnUnclosedBackticks(t *testing.T) {
 	ranges := markdownCodeRanges(pathological)
 	elapsed := time.Since(start)
 	if len(ranges) != 0 {
-		t.Fatalf("짝이 없는 증가 길이 백틱 런에서는 코드 범위가 없어야 함: got=%d", len(ranges))
+		t.Fatalf("expected no code ranges for unmatched increasing backtick runs: got=%d", len(ranges))
 	}
 	if elapsed > 500*time.Millisecond {
-		t.Fatalf("markdownCodeRanges가 선형 시간 내에 완료되지 않았습니다: elapsed=%v", elapsed)
+		t.Fatalf("markdownCodeRanges did not complete in linear time: elapsed=%v", elapsed)
 	}
 
-	// 2) 닫히지 않은 백틱 + 정상 인라인 코드 + 펜스 코드 블록 혼합 정확성 검증
+	// 2) Mixed input accuracy check: unclosed backticks + valid inline code + fenced code block
 	mixed := strings.Repeat("` ", 1000) + "``valid `code` span`` trailing `\n```go\nfmt.Println(`hi`)\n```\nend"
 	mixedRanges := markdownCodeRanges(mixed)
 	if len(mixedRanges) != 2 {
-		// 앞의 1000개 단일 백틱은 짝수 개(500쌍)이므로 500쌍 + ``valid...`` 1개 + 펜스 1개 = 502개
+		// The first 1000 single backticks form 500 pairs + 1 ``valid...`` span + 1 fenced block = 502 ranges
 		if len(mixedRanges) != 502 {
-			t.Fatalf("혼합 입력 코드 범위 개수 불일치: got=%d", len(mixedRanges))
+			t.Fatalf("mixed input code range count mismatch: got=%d", len(mixedRanges))
 		}
 	}
 	if got := mixed[mixedRanges[500][0]:mixedRanges[500][1]]; got != "``valid `code` span``" {
-		t.Fatalf("인라인 코드 스팬 추출 불일치: got=%q", got)
+		t.Fatalf("inline code span extraction mismatch: got=%q", got)
 	}
 	if got := mixed[mixedRanges[501][0]:mixedRanges[501][1]]; got != "```go\nfmt.Println(`hi`)\n```\n" {
-		t.Fatalf("펜스 코드 블록 추출 불일치: got=%q", got)
+		t.Fatalf("fenced code block extraction mismatch: got=%q", got)
 	}
 
-	// 3) 홀수 개 단일 백틱 끝 미완성 백틱이 있어도 정상 동작해야 함
+	// 3) Must still handle an odd trailing unclosed single backtick properly
 	unclosedOnly := "prefix " + strings.Repeat("`` a ", 500) + "` unmatched"
 	unclosedRanges := markdownCodeRanges(unclosedOnly)
 	if len(unclosedRanges) != 250 {
-		t.Fatalf("닫힌 이중 백틱 250쌍 기대, got=%d", len(unclosedRanges))
+		t.Fatalf("expected 250 closed double-backtick pairs, got=%d", len(unclosedRanges))
 	}
 }
 
 func TestExtractInteractiveSuggestionsReusesShiftedCodeRanges(t *testing.T) {
-	// 앞선 <FollowUp> 제거로 바이트 오프셋이 크게 줄어든 뒤에도
-	// 후속 코드 블록 안의 <ElicitationsGroup> 및 미완성 태그는 보존되고
-	// 코드 블록 바깥의 실제 <ElicitationsGroup>과 미완성 꼬리만 제거되어야 한다.
-	raw := "본문 시작\n\n" +
-		`<FollowUp label="첫 제안" query="첫 질의"/>` + "\n\n" +
-		"예시 코드: `<ElicitationsGroup message=\"인라인\"><Elicitation label=\"X\" query=\"X\"/></ElicitationsGroup>`\n\n" +
-		`<ElicitationsGroup message="실제 그룹">` + "\n" +
-		`  <Elicitation label="항목1" query="질의1"/>` + "\n" +
+	// Even after earlier <FollowUp> removal shifts byte offsets significantly,
+	// <ElicitationsGroup> and incomplete tags inside code blocks must be preserved,
+	// while real <ElicitationsGroup> and trailing incomplete tags outside code are stripped.
+	raw := "Start of body\n\n" +
+		`<FollowUp label="First suggestion" query="First query"/>` + "\n\n" +
+		"Example code: `<ElicitationsGroup message=\"inline\"><Elicitation label=\"X\" query=\"X\"/></ElicitationsGroup>`\n\n" +
+		`<ElicitationsGroup message="Real group">` + "\n" +
+		`  <Elicitation label="Item 1" query="Query 1"/>` + "\n" +
 		`</ElicitationsGroup>` + "\n\n" +
-		"```xml\n<Elicitation label=\"코드속미완성\n```\n\n" +
-		"<Elicitation label=\"진짜미완성꼬리"
+		"```xml\n<Elicitation label=\"incomplete-in-code\n```\n\n" +
+		"<Elicitation label=\"real-incomplete-tail"
 
 	cleaned, fu, el, had := extractInteractiveSuggestionsWithMode(raw, true)
 	if !had {
-		t.Fatal("후속 태그 추출 여부가 true여야 함")
+		t.Fatal("expected had=true for extracted follow-up tags")
 	}
-	if fu == nil || fu.Label != "첫 제안" || fu.Query != "첫 질의" {
-		t.Fatalf("FollowUp 추출 불일치: %+v", fu)
+	if fu == nil || fu.Label != "First suggestion" || fu.Query != "First query" {
+		t.Fatalf("FollowUp extraction mismatch: %+v", fu)
 	}
-	if el == nil || el.Message != "실제 그룹" || len(el.Items) != 1 || el.Items[0].Label != "항목1" {
-		t.Fatalf("ElicitationsGroup 추출 불일치: %+v", el)
+	if el == nil || el.Message != "Real group" || len(el.Items) != 1 || el.Items[0].Label != "Item 1" {
+		t.Fatalf("ElicitationsGroup extraction mismatch: %+v", el)
 	}
-	if !strings.Contains(cleaned, "`<ElicitationsGroup message=\"인라인\"><Elicitation label=\"X\" query=\"X\"/></ElicitationsGroup>`") {
-		t.Fatalf("인라인 코드 속 예시 태그가 손상되었습니다: %q", cleaned)
+	if !strings.Contains(cleaned, "`<ElicitationsGroup message=\"inline\"><Elicitation label=\"X\" query=\"X\"/></ElicitationsGroup>`") {
+		t.Fatalf("example tag inside inline code was corrupted: %q", cleaned)
 	}
-	if !strings.Contains(cleaned, "```xml\n<Elicitation label=\"코드속미완성\n```") {
-		t.Fatalf("펜스 코드 블록 속 미완성 태그가 손상되었습니다: %q", cleaned)
+	if !strings.Contains(cleaned, "```xml\n<Elicitation label=\"incomplete-in-code\n```") {
+		t.Fatalf("incomplete tag inside fenced code block was corrupted: %q", cleaned)
 	}
-	if strings.Contains(cleaned, "진짜미완성꼬리") {
-		t.Fatalf("코드 바깥 미완성 꼬리가 제거되지 않았습니다: %q", cleaned)
-	}
-}
-
-func TestDecodeRemyToolCallF8NamespaceAndToolName(t *testing.T) {
-	// 1) PC 원격 도구: f8(1: "client", 2: "write_to_file")
-	f8Client := NewBuilder()
-	f8Client.AppendString(1, "client")
-	f8Client.AppendString(2, "write_to_file")
-
-	tcClient := NewBuilder()
-	tcClient.AppendString(1, "main.go 수정")
-	tcClient.AppendString(5, "파일 쓰기")
-	tcClient.AppendMessage(8, f8Client.Bytes())
-	tcClient.AppendString(10, "call_client_1")
-
-	// 2) 서버 도구: f8(1: "google", 2: "search")
-	f8Server := NewBuilder()
-	f8Server.AppendString(1, "google")
-	f8Server.AppendString(2, "search")
-
-	tcServer := NewBuilder()
-	tcServer.AppendString(2, "웹 검색")
-	tcServer.AppendString(5, "Google Search")
-	tcServer.AppendMessage(8, f8Server.Bytes())
-	tcServer.AppendString(10, "call_server_1")
-
-	remy := NewBuilder()
-	remy.AppendMessage(1, tcClient.Bytes())
-	remy.AppendMessage(1, tcServer.Bytes())
-
-	status := NewBuilder()
-	status.AppendMessage(13, remy.Bytes())
-
-	_, _, acts := decodeStatusUpdateResponseDetail(status.Bytes())
-	if len(acts) != 2 {
-		t.Fatalf("도구 활동 2건 기대, got=%d (%+v)", len(acts), acts)
-	}
-	if acts[0].ID != "call_client_1" || acts[0].Namespace != "client" || acts[0].ToolName != "write_to_file" || !acts[0].IsClientTool() {
-		t.Fatalf("client 도구 f8 디코딩 불일치: %+v", acts[0])
-	}
-	if acts[1].ID != "call_server_1" || acts[1].Namespace != "google" || acts[1].ToolName != "search" || acts[1].IsClientTool() {
-		t.Fatalf("서버 도구 f8 디코딩 불일치: %+v", acts[1])
-	}
-
-	// JSON 하위 호환 검증: 기본값이 false/빈 문자열인 필드는 omitempty로 생략되어야 한다.
-	rawJSON, err := json.Marshal(RemoteToolActivity{ID: "x", Name: "view_file"})
-	if err != nil {
-		t.Fatalf("JSON 직렬화 실패: %v", err)
-	}
-	s := string(rawJSON)
-	if strings.Contains(s, "policy_blocked") || strings.Contains(s, "namespace") || strings.Contains(s, "tool_name") {
-		t.Fatalf("빈 필드가 omitempty로 생략되어야 함: %s", s)
+	if strings.Contains(cleaned, "real-incomplete-tail") {
+		t.Fatalf("incomplete tail outside code was not stripped: %q", cleaned)
 	}
 }

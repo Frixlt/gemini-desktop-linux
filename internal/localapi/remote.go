@@ -8,18 +8,19 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sam/gemini-remote-linux/internal/computeruse"
 	"github.com/sam/gemini-remote-linux/internal/proto"
 	"github.com/sam/gemini-remote-linux/internal/robin"
 )
 
-// RemoteMCPServerStatus는 설정된 MCP 서버의 요약 상태다.
+// RemoteMCPServerStatus summarizes the status of a configured MCP server.
 type RemoteMCPServerStatus struct {
 	ServerID    string `json:"server_id"`
 	DisplayName string `json:"display_name"`
 	Enabled     bool   `json:"enabled"`
 }
 
-// RemoteStatusSnapshot은 이 PC 원격 제어 데몬의 실시간 상태 스냅샷이다.
+// RemoteStatusSnapshot is a live status snapshot of this PC's remote control daemon.
 type RemoteStatusSnapshot struct {
 	DeviceID          string                  `json:"device_id"`
 	DeviceName        string                  `json:"device_name"`
@@ -34,9 +35,10 @@ type RemoteStatusSnapshot struct {
 	MCPServers        []RemoteMCPServerStatus `json:"mcp_servers"`
 	RecentEvents      []robin.ToolExecEvent   `json:"recent_events"`
 	LastSyncUnix      int64                   `json:"last_sync_unix,omitempty"`
+	ComputerUse       computeruse.State       `json:"computer_use"`
 }
 
-// RemoteController는 데몬의 원격 연결 제어 및 실시간 활동 구독 인터페이스다.
+// RemoteController defines the daemon interface for remote connection control and live activity subscriptions.
 type RemoteController interface {
 	RemoteStatus() RemoteStatusSnapshot
 	SubscribeRemoteEvents() (<-chan robin.ToolExecEvent, func())
@@ -46,9 +48,13 @@ type RemoteController interface {
 	RemoveConnectedFolder(ctx context.Context, dir string) error
 	AnnotateToolActivities(convID string, acts []proto.RemoteToolActivity)
 	EnsureProactiveSession(routingKey string) bool
+	ComputerUse() *computeruse.Guard
+	UpdateComputerUse(ctx context.Context, patch computeruse.SettingsPatch) error
+	RunFastComputerUse(ctx context.Context, prompt string, onText func(all string) error) (string, error)
+	SetLiveKey(ctx context.Context, key string) error
 }
 
-// SetRemoteController는 데몬 원격 제어 컨트롤러를 로컬 IPC 서버에 주입한다.
+// SetRemoteController injects the daemon's remote controller into the local IPC server.
 func (s *Server) SetRemoteController(ctrl RemoteController) {
 	s.remoteCtrl = ctrl
 }
@@ -96,7 +102,7 @@ func (s *Server) handleGetRemoteStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleToggleRemote(w http.ResponseWriter, r *http.Request) {
 	if s.remoteCtrl == nil {
-		writeError(w, http.StatusServiceUnavailable, fmt.Errorf("원격 제어 컨트롤러가 연결되지 않았습니다"))
+		writeError(w, http.StatusServiceUnavailable, fmt.Errorf("remote controller is not connected"))
 		return
 	}
 	var req struct {
@@ -115,7 +121,7 @@ func (s *Server) handleToggleRemote(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleEnsureRemoteSession(w http.ResponseWriter, r *http.Request) {
 	if s.remoteCtrl == nil {
-		writeError(w, http.StatusServiceUnavailable, fmt.Errorf("원격 제어 컨트롤러가 연결되지 않았습니다"))
+		writeError(w, http.StatusServiceUnavailable, fmt.Errorf("remote controller is not connected"))
 		return
 	}
 	var req struct {
@@ -127,7 +133,7 @@ func (s *Server) handleEnsureRemoteSession(w http.ResponseWriter, r *http.Reques
 	}
 	rk := strings.TrimSpace(req.RoutingKey)
 	if rk == "" {
-		writeError(w, http.StatusBadRequest, fmt.Errorf("routing_key가 필요합니다"))
+		writeError(w, http.StatusBadRequest, fmt.Errorf("routing_key is required"))
 		return
 	}
 	ok := s.remoteCtrl.EnsureProactiveSession(rk)
@@ -139,7 +145,7 @@ func (s *Server) handleEnsureRemoteSession(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) handleRegisterRemote(w http.ResponseWriter, r *http.Request) {
 	if s.remoteCtrl == nil {
-		writeError(w, http.StatusServiceUnavailable, fmt.Errorf("원격 제어 컨트롤러가 연결되지 않았습니다"))
+		writeError(w, http.StatusServiceUnavailable, fmt.Errorf("remote controller is not connected"))
 		return
 	}
 	if err := s.remoteCtrl.SyncRegistration(r.Context()); err != nil {
@@ -151,7 +157,7 @@ func (s *Server) handleRegisterRemote(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAddRemoteFolder(w http.ResponseWriter, r *http.Request) {
 	if s.remoteCtrl == nil {
-		writeError(w, http.StatusServiceUnavailable, fmt.Errorf("원격 제어 컨트롤러가 연결되지 않았습니다"))
+		writeError(w, http.StatusServiceUnavailable, fmt.Errorf("remote controller is not connected"))
 		return
 	}
 	var req struct {
@@ -162,7 +168,7 @@ func (s *Server) handleAddRemoteFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.TrimSpace(req.Path) == "" {
-		writeError(w, http.StatusBadRequest, fmt.Errorf("추가할 폴더 경로가 비어 있습니다"))
+		writeError(w, http.StatusBadRequest, fmt.Errorf("folder path is empty"))
 		return
 	}
 	if err := s.remoteCtrl.AddConnectedFolder(r.Context(), req.Path); err != nil {
@@ -174,7 +180,7 @@ func (s *Server) handleAddRemoteFolder(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleRemoveRemoteFolder(w http.ResponseWriter, r *http.Request) {
 	if s.remoteCtrl == nil {
-		writeError(w, http.StatusServiceUnavailable, fmt.Errorf("원격 제어 컨트롤러가 연결되지 않았습니다"))
+		writeError(w, http.StatusServiceUnavailable, fmt.Errorf("remote controller is not connected"))
 		return
 	}
 	var req struct {
@@ -185,7 +191,7 @@ func (s *Server) handleRemoveRemoteFolder(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if strings.TrimSpace(req.Path) == "" {
-		writeError(w, http.StatusBadRequest, fmt.Errorf("삭제할 폴더 경로가 비어 있습니다"))
+		writeError(w, http.StatusBadRequest, fmt.Errorf("folder path is empty"))
 		return
 	}
 	if err := s.remoteCtrl.RemoveConnectedFolder(r.Context(), req.Path); err != nil {
@@ -198,7 +204,7 @@ func (s *Server) handleRemoveRemoteFolder(w http.ResponseWriter, r *http.Request
 func (s *Server) handleRemoteEvents(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		writeError(w, http.StatusInternalServerError, fmt.Errorf("스트리밍 플러시를 지원하지 않습니다"))
+		writeError(w, http.StatusInternalServerError, fmt.Errorf("streaming flush is not supported"))
 		return
 	}
 
@@ -219,7 +225,7 @@ func (s *Server) handleRemoteEvents(w http.ResponseWriter, r *http.Request) {
 		return nil
 	}
 
-	// 최초 연결 시 현재 스냅샷 즉시 전송
+	// Immediately send the current snapshot upon initial connection.
 	if err := writeSSE("status", s.currentRemoteStatus()); err != nil {
 		return
 	}

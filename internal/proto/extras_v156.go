@@ -1,16 +1,10 @@
 package proto
 
-import "strings"
+import (
+	"strings"
+)
 
-// =========================================================================
-// Gemini.app 1.156.8.1774 실측 Protobuf 코덱
-//   - GetMonothreadConversation (Monothread 연속 에이전트 대화)
-//   - ListVegaTasks / GetVegaTask (백그라운드 에이전트 태스크)
-//   - ListVegaTaskRuns / GetVegaTaskRun (태스크 실행·진행 단계·입력 대기)
-//   - ApplyVegaTaskAction (일시중지·재개·즉시실행·삭제·중지·조향·응답)
-// =========================================================================
-
-// MonothreadTopicCluster는 Monothread 연속 대화 내 주제 클러스터 구간 정보다.
+// MonothreadTopicCluster holds topic cluster range metadata inside a continuous Monothread conversation.
 type MonothreadTopicCluster struct {
 	ClusterID      string `json:"cluster_id"`
 	Label          string `json:"label"`
@@ -22,7 +16,7 @@ type MonothreadTopicCluster struct {
 	LabelSource    int32  `json:"label_source,omitempty"`
 }
 
-// MonothreadTosConsentCard는 에이전트 모드 최초 이용 약관 동의 카드 정보다.
+// MonothreadTosConsentCard holds first-time Terms of Service consent card info for agent mode.
 type MonothreadTosConsentCard struct {
 	TosVersionNo        int64  `json:"tos_version_no,omitempty"`
 	HeaderText          string `json:"header_text,omitempty"`
@@ -33,7 +27,7 @@ type MonothreadTosConsentCard struct {
 	AcceptedReceiptText string `json:"accepted_receipt_text,omitempty"`
 }
 
-// MonothreadConnectAppsCard는 에이전트용 Google Workspace 앱 연결 안내 카드 정보다.
+// MonothreadConnectAppsCard holds the Google Workspace app connection card info for agents.
 type MonothreadConnectAppsCard struct {
 	HeaderText           string `json:"header_text,omitempty"`
 	BodyText             string `json:"body_text,omitempty"`
@@ -43,7 +37,7 @@ type MonothreadConnectAppsCard struct {
 	ConnectedReceiptText string `json:"connected_receipt_text,omitempty"`
 }
 
-// MonothreadConversation은 GetMonothreadConversation 응답 결과다.
+// MonothreadConversation holds the decoded GetMonothreadConversation response.
 type MonothreadConversation struct {
 	ConversationID      string                     `json:"conversation_id"`
 	Turns               []ConversationTurn         `json:"turns"`
@@ -55,7 +49,7 @@ type MonothreadConversation struct {
 	TopicClusters       []MonothreadTopicCluster   `json:"topic_clusters,omitempty"`
 }
 
-// EncodeGetMonothreadConversationRequest는 GetMonothreadConversationRequest를 인코딩한다.
+// EncodeGetMonothreadConversationRequest encodes GetMonothreadConversationRequest.
 //
 //	1: string conversation_id
 //	2: int32 page_size
@@ -84,7 +78,7 @@ func EncodeGetMonothreadConversationRequest(metadata []byte, conversationID stri
 	return b.Bytes()
 }
 
-// DecodeGetMonothreadConversationResponse는 GetMonothreadConversationResponse를 디코딩한다.
+// DecodeGetMonothreadConversationResponse decodes GetMonothreadConversationResponse.
 func DecodeGetMonothreadConversationResponse(data []byte) (*MonothreadConversation, error) {
 	fields, err := ParseFields(data)
 	if err != nil {
@@ -264,11 +258,7 @@ func decodeMonothreadTopicCluster(data []byte) (MonothreadTopicCluster, bool) {
 	return cl, true
 }
 
-// =========================================================================
-// Vega Tasks (Gemini 1.156 백그라운드 에이전트 태스크 & 실행 이력)
-// =========================================================================
-
-// VegaTaskStatus 열거형 (VegaTask.Status)
+// VegaTaskStatus enum (VegaTask.Status)
 const (
 	VegaTaskStatusUnspecified int32 = 0
 	VegaTaskStatusActive      int32 = 1
@@ -276,7 +266,7 @@ const (
 	VegaTaskStatusCompleted   int32 = 3
 )
 
-// VegaTaskRunState 열거형 (VegaTaskRunState)
+// VegaTaskRunState enum (VegaTaskRunState)
 const (
 	VegaRunStateUnspecified int32 = 0
 	VegaRunStateQueued      int32 = 1
@@ -287,7 +277,7 @@ const (
 	VegaRunStateStopped     int32 = 6
 )
 
-// VegaTaskControl 열거형 (VegaTaskControl)
+// VegaTaskControl enum (VegaTaskControl)
 const (
 	VegaTaskControlUnspecified int32 = 0
 	VegaTaskControlPause       int32 = 1
@@ -296,13 +286,14 @@ const (
 	VegaTaskControlDelete      int32 = 4
 )
 
-// VegaRunControl 열거형 (VegaRunControl)
+// VegaRunControl enum (VegaRunControl)
 const (
 	VegaRunControlUnspecified int32 = 0
 	VegaRunControlStop        int32 = 1
+	VegaRunControlRetry       int32 = 2 // added in 1.159
 )
 
-// VegaTaskStatusLabel은 VegaTask.status 코드를 문자열로 변환한다.
+// VegaTaskStatusLabel converts a VegaTask.status code to a display string.
 func VegaTaskStatusLabel(s int32) string {
 	switch s {
 	case VegaTaskStatusActive:
@@ -316,7 +307,7 @@ func VegaTaskStatusLabel(s int32) string {
 	}
 }
 
-// VegaRunStateLabel은 VegaTaskRunState 코드를 문자열로 변환한다.
+// VegaRunStateLabel converts a VegaTaskRunState code to a display string.
 func VegaRunStateLabel(s int32) string {
 	switch s {
 	case VegaRunStateQueued:
@@ -336,7 +327,7 @@ func VegaRunStateLabel(s int32) string {
 	}
 }
 
-// VegaStepStateLabel은 VegaTrajectoryStep.StepState 코드를 문자열로 변환한다.
+// VegaStepStateLabel converts a VegaTrajectoryStep.StepState code to a display string.
 func VegaStepStateLabel(s int32) string {
 	switch s {
 	case 1:
@@ -352,7 +343,7 @@ func VegaStepStateLabel(s int32) string {
 	}
 }
 
-// VegaTask는 백그라운드 에이전트 태스크(일회성/반복) 정의다.
+// VegaTask defines a background agent task (one-time or recurring).
 type VegaTask struct {
 	TaskID          string `json:"task_id"`
 	Revision        int64  `json:"revision,omitempty"`
@@ -370,14 +361,14 @@ type VegaTask struct {
 	Source          int32  `json:"source,omitempty"`
 }
 
-// VegaChoiceOption은 VegaPendingInput 선택지 항목이다.
+// VegaChoiceOption represents a choice option in VegaPendingInput.
 type VegaChoiceOption struct {
 	OptionID string `json:"option_id"`
 	Label    string `json:"label"`
 	Subtitle string `json:"subtitle,omitempty"`
 }
 
-// VegaPendingInput은 사용자 확인/선택을 기다리는 에이전트 입력 요청이다.
+// VegaPendingInput represents an agent input request waiting for user confirmation/selection.
 type VegaPendingInput struct {
 	InputID         string             `json:"input_id"`
 	ActionChipLabel string             `json:"action_chip_label,omitempty"`
@@ -389,7 +380,7 @@ type VegaPendingInput struct {
 	PendingHash     string             `json:"pending_hash,omitempty"`
 }
 
-// VegaTrajectoryStep은 에이전트 실행 단계(Trajectory) 단일 항목이다.
+// VegaTrajectoryStep represents a single agent execution trajectory step.
 type VegaTrajectoryStep struct {
 	State             int32  `json:"state,omitempty"`
 	StateLabel        string `json:"state_label,omitempty"`
@@ -401,7 +392,7 @@ type VegaTrajectoryStep struct {
 	IconHint          string `json:"icon_hint,omitempty"`
 }
 
-// VegaTaskRun은 에이전트 태스크의 단일 실행 인스턴스다.
+// VegaTaskRun represents a single execution instance of an agent task.
 type VegaTaskRun struct {
 	RunID                string               `json:"run_id"`
 	TaskID               string               `json:"task_id,omitempty"`
@@ -423,607 +414,18 @@ type VegaTaskRun struct {
 	ConversationID       string               `json:"conversation_id,omitempty"`
 	SourceConversationID string               `json:"source_conversation_id,omitempty"`
 	Source               int32                `json:"source,omitempty"`
+	CanRetry             bool                 `json:"can_retry,omitempty"` // added in 1.159
 }
 
-// ListVegaTasksResult는 ListVegaTasks 응답 결과다.
+// ListVegaTasksResult holds the decoded ListVegaTasks response.
 type ListVegaTasksResult struct {
 	Tasks         []VegaTask `json:"tasks"`
 	NextPageToken string     `json:"next_page_token,omitempty"`
 	TotalSize     int32      `json:"total_size,omitempty"`
 }
 
-// ListVegaTaskRunsResult는 ListVegaTaskRuns 응답 결과다.
+// ListVegaTaskRunsResult holds the decoded ListVegaTaskRuns response.
 type ListVegaTaskRunsResult struct {
 	Runs          []VegaTaskRun `json:"runs"`
 	NextPageToken string        `json:"next_page_token,omitempty"`
-}
-
-// VegaTaskActionParams는 ApplyVegaTaskAction 요청 파라미터다.
-type VegaTaskActionParams struct {
-	ClientActionID   string `json:"client_action_id,omitempty"`
-	TaskID           string `json:"task_id,omitempty"`
-	RunID            string `json:"run_id,omitempty"`
-	ExpectedRevision int64  `json:"expected_revision,omitempty"`
-	// Action: "pause", "resume", "run_now", "delete", "stop_run", "steer_run", "respond_to_input"
-	Action           string `json:"action"`
-	SteerMessage     string `json:"steer_message,omitempty"`
-	InputID          string `json:"input_id,omitempty"`
-	SelectedOptionID string `json:"selected_option_id,omitempty"`
-	FreeText         string `json:"free_text,omitempty"`
-	Confirmed        bool   `json:"confirmed,omitempty"`
-	PendingHash      string `json:"pending_hash,omitempty"`
-}
-
-// VegaTaskActionResult는 ApplyVegaTaskAction 응답 결과다.
-type VegaTaskActionResult struct {
-	ClientActionID string       `json:"client_action_id,omitempty"`
-	Code           int32        `json:"code,omitempty"`
-	Message        string       `json:"message,omitempty"`
-	Task           *VegaTask    `json:"task,omitempty"`
-	Run            *VegaTaskRun `json:"run,omitempty"`
-}
-
-// EncodeListVegaTasksRequest는 ListVegaTasksRequest를 인코딩한다.
-//
-//	1: bool scheduled_only
-//	2: int32 page_size
-//	3: string page_token
-//	100: RequestMetadata request_metadata
-func EncodeListVegaTasksRequest(metadata []byte, scheduledOnly bool, pageSize int32, pageToken string) []byte {
-	b := NewBuilder()
-	if scheduledOnly {
-		b.AppendBool(1, true)
-	}
-	if pageSize <= 0 {
-		pageSize = 30
-	}
-	b.AppendInt32(2, pageSize)
-	if pt := strings.TrimSpace(pageToken); pt != "" {
-		b.AppendString(3, pt)
-	}
-	if len(metadata) > 0 {
-		b.AppendMessage(100, metadata)
-	}
-	return b.Bytes()
-}
-
-// DecodeListVegaTasksResponse는 ListVegaTasksResponse를 디코딩한다.
-func DecodeListVegaTasksResponse(data []byte) (*ListVegaTasksResult, error) {
-	fields, err := ParseFields(data)
-	if err != nil {
-		return nil, err
-	}
-	res := &ListVegaTasksResult{Tasks: []VegaTask{}}
-	for _, f := range fields {
-		switch f.Num {
-		case 1:
-			if f.WireType == WireBytes {
-				if t, ok := decodeVegaTask(f.Bytes); ok {
-					res.Tasks = append(res.Tasks, t)
-				}
-			}
-		case 2:
-			if f.WireType == WireBytes {
-				res.NextPageToken = strings.TrimSpace(string(f.Bytes))
-			}
-		case 3:
-			if f.WireType == WireVarint {
-				res.TotalSize = int32(f.Varint)
-			}
-		}
-	}
-	return res, nil
-}
-
-// EncodeGetVegaTaskRequest는 GetVegaTaskRequest를 인코딩한다.
-func EncodeGetVegaTaskRequest(metadata []byte, taskID string) []byte {
-	b := NewBuilder()
-	b.AppendString(1, strings.TrimSpace(taskID))
-	if len(metadata) > 0 {
-		b.AppendMessage(100, metadata)
-	}
-	return b.Bytes()
-}
-
-// DecodeGetVegaTaskResponse는 GetVegaTaskResponse를 디코딩한다.
-func DecodeGetVegaTaskResponse(data []byte) (*VegaTask, error) {
-	fields, err := ParseFields(data)
-	if err != nil {
-		return nil, err
-	}
-	for _, f := range fields {
-		if f.Num == 1 && f.WireType == WireBytes {
-			if t, ok := decodeVegaTask(f.Bytes); ok {
-				return &t, nil
-			}
-		}
-	}
-	return nil, nil
-}
-
-// EncodeListVegaTaskRunsRequest는 ListVegaTaskRunsRequest를 인코딩한다.
-//
-//	1: string task_id
-//	3: int32 page_size
-//	4: string page_token
-//	6: bool group_by_task
-//	100: RequestMetadata request_metadata
-func EncodeListVegaTaskRunsRequest(metadata []byte, taskID string, pageSize int32, pageToken string, groupByTask bool) []byte {
-	b := NewBuilder()
-	if tid := strings.TrimSpace(taskID); tid != "" {
-		b.AppendString(1, tid)
-	}
-	if pageSize <= 0 {
-		pageSize = 30
-	}
-	b.AppendInt32(3, pageSize)
-	if pt := strings.TrimSpace(pageToken); pt != "" {
-		b.AppendString(4, pt)
-	}
-	if groupByTask {
-		b.AppendBool(6, true)
-	}
-	if len(metadata) > 0 {
-		b.AppendMessage(100, metadata)
-	}
-	return b.Bytes()
-}
-
-// DecodeListVegaTaskRunsResponse는 ListVegaTaskRunsResponse를 디코딩한다.
-func DecodeListVegaTaskRunsResponse(data []byte) (*ListVegaTaskRunsResult, error) {
-	fields, err := ParseFields(data)
-	if err != nil {
-		return nil, err
-	}
-	res := &ListVegaTaskRunsResult{Runs: []VegaTaskRun{}}
-	for _, f := range fields {
-		switch f.Num {
-		case 1:
-			if f.WireType == WireBytes {
-				if r, ok := decodeVegaTaskRun(f.Bytes); ok {
-					res.Runs = append(res.Runs, r)
-				}
-			}
-		case 2:
-			if f.WireType == WireBytes {
-				res.NextPageToken = strings.TrimSpace(string(f.Bytes))
-			}
-		}
-	}
-	return res, nil
-}
-
-// EncodeGetVegaTaskRunRequest는 GetVegaTaskRunRequest를 인코딩한다.
-func EncodeGetVegaTaskRunRequest(metadata []byte, runID string) []byte {
-	b := NewBuilder()
-	b.AppendString(1, strings.TrimSpace(runID))
-	if len(metadata) > 0 {
-		b.AppendMessage(100, metadata)
-	}
-	return b.Bytes()
-}
-
-// DecodeGetVegaTaskRunResponse는 GetVegaTaskRunResponse를 디코딩한다.
-func DecodeGetVegaTaskRunResponse(data []byte) (*VegaTaskRun, error) {
-	fields, err := ParseFields(data)
-	if err != nil {
-		return nil, err
-	}
-	for _, f := range fields {
-		if f.Num == 1 && f.WireType == WireBytes {
-			if r, ok := decodeVegaTaskRun(f.Bytes); ok {
-				return &r, nil
-			}
-		}
-	}
-	return nil, nil
-}
-
-// EncodeApplyVegaTaskActionRequest는 ApplyVegaTaskActionRequest를 인코딩한다.
-func EncodeApplyVegaTaskActionRequest(metadata []byte, p VegaTaskActionParams) []byte {
-	act := NewBuilder()
-	if cid := strings.TrimSpace(p.ClientActionID); cid != "" {
-		act.AppendString(1, cid)
-	}
-	if tid := strings.TrimSpace(p.TaskID); tid != "" {
-		act.AppendString(2, tid)
-	}
-	if rid := strings.TrimSpace(p.RunID); rid != "" {
-		act.AppendString(3, rid)
-	}
-	if p.ExpectedRevision > 0 {
-		act.AppendInt64(4, p.ExpectedRevision)
-	}
-	switch strings.ToLower(strings.TrimSpace(p.Action)) {
-	case "pause":
-		act.AppendInt32(6, VegaTaskControlPause)
-	case "resume":
-		act.AppendInt32(6, VegaTaskControlResume)
-	case "run_now":
-		act.AppendInt32(6, VegaTaskControlRunNow)
-	case "delete":
-		act.AppendInt32(6, VegaTaskControlDelete)
-	case "stop", "stop_run":
-		act.AppendInt32(7, VegaRunControlStop)
-	case "respond_to_input", "respond":
-		ans := NewBuilder()
-		if p.InputID != "" {
-			ans.AppendString(1, p.InputID)
-		}
-		if p.SelectedOptionID != "" {
-			ans.AppendString(2, p.SelectedOptionID)
-		}
-		if p.FreeText != "" {
-			ans.AppendString(3, p.FreeText)
-		}
-		if p.Confirmed {
-			ans.AppendBool(4, true)
-		}
-		if p.PendingHash != "" {
-			ans.AppendString(5, p.PendingHash)
-		}
-		act.AppendMessage(8, ans.Bytes())
-	case "steer", "steer_run":
-		st := NewBuilder()
-		if msg := strings.TrimSpace(p.SteerMessage); msg != "" {
-			st.AppendString(1, msg)
-		}
-		act.AppendMessage(9, st.Bytes())
-	}
-
-	b := NewBuilder()
-	b.AppendMessage(1, act.Bytes())
-	if len(metadata) > 0 {
-		b.AppendMessage(100, metadata)
-	}
-	return b.Bytes()
-}
-
-// DecodeApplyVegaTaskActionResponse는 ApplyVegaTaskActionResponse를 디코딩한다.
-func DecodeApplyVegaTaskActionResponse(data []byte) (*VegaTaskActionResult, error) {
-	fields, err := ParseFields(data)
-	if err != nil {
-		return nil, err
-	}
-	res := &VegaTaskActionResult{}
-	for _, f := range fields {
-		switch f.Num {
-		case 1:
-			if f.WireType == WireBytes {
-				res.ClientActionID = strings.TrimSpace(string(f.Bytes))
-			}
-		case 2:
-			if f.WireType == WireVarint {
-				res.Code = int32(f.Varint)
-			}
-		case 3:
-			if f.WireType == WireBytes {
-				res.Message = strings.TrimSpace(string(f.Bytes))
-			}
-		case 4: // VegaTaskUpdate (1: task, 2: run)
-			if f.WireType == WireBytes {
-				uf, _ := ParseFields(f.Bytes)
-				for _, u := range uf {
-					if u.WireType != WireBytes {
-						continue
-					}
-					switch u.Num {
-					case 1:
-						if t, ok := decodeVegaTask(u.Bytes); ok {
-							res.Task = &t
-						}
-					case 2:
-						if r, ok := decodeVegaTaskRun(u.Bytes); ok {
-							res.Run = &r
-						}
-					}
-				}
-			}
-		}
-	}
-	return res, nil
-}
-
-func decodeVegaTask(data []byte) (VegaTask, bool) {
-	fields, err := ParseFields(data)
-	if err != nil {
-		return VegaTask{}, false
-	}
-	var t VegaTask
-	for _, f := range fields {
-		switch f.Num {
-		case 1:
-			if f.WireType == WireBytes {
-				t.TaskID = strings.TrimSpace(string(f.Bytes))
-			}
-		case 2:
-			if f.WireType == WireVarint {
-				t.Revision = int64(f.Varint)
-			}
-		case 3:
-			if f.WireType == WireBytes {
-				t.Title = strings.TrimSpace(string(f.Bytes))
-			}
-		case 4:
-			if f.WireType == WireBytes {
-				t.Description = strings.TrimSpace(string(f.Bytes))
-			}
-		case 5:
-			if f.WireType == WireVarint {
-				t.Status = int32(f.Varint)
-			}
-		case 6: // VegaTaskSchedule (11: summary)
-			if f.WireType == WireBytes {
-				sf, _ := ParseFields(f.Bytes)
-				for _, s := range sf {
-					if s.Num == 11 && s.WireType == WireBytes {
-						t.ScheduleSummary = strings.TrimSpace(string(s.Bytes))
-					}
-				}
-			}
-		case 7:
-			if f.WireType == WireBytes {
-				t.NextRunUnix = decodeTimestampSeconds(f.Bytes)
-			}
-		case 8:
-			if f.WireType == WireBytes {
-				t.CreatedUnix = decodeTimestampSeconds(f.Bytes)
-			}
-		case 9:
-			if f.WireType == WireBytes {
-				t.UpdatedUnix = decodeTimestampSeconds(f.Bytes)
-			}
-		case 14:
-			if f.WireType == WireVarint {
-				t.PrimaryKind = int32(f.Varint)
-			}
-		case 101:
-			if f.WireType == WireBytes {
-				t.ConversationID = strings.TrimSpace(string(f.Bytes))
-			}
-		case 102:
-			if f.WireType == WireVarint {
-				t.SupportsRunNow = f.Varint != 0
-			}
-		case 103:
-			if f.WireType == WireVarint {
-				t.Source = int32(f.Varint)
-			}
-		}
-	}
-	t.StatusLabel = VegaTaskStatusLabel(t.Status)
-	if t.TaskID == "" && t.Title == "" {
-		return VegaTask{}, false
-	}
-	return t, true
-}
-
-func decodeVegaTaskRun(data []byte) (VegaTaskRun, bool) {
-	fields, err := ParseFields(data)
-	if err != nil {
-		return VegaTaskRun{}, false
-	}
-	var r VegaTaskRun
-	for _, f := range fields {
-		switch f.Num {
-		case 1:
-			if f.WireType == WireBytes {
-				r.RunID = strings.TrimSpace(string(f.Bytes))
-			}
-		case 2:
-			if f.WireType == WireBytes {
-				r.TaskID = strings.TrimSpace(string(f.Bytes))
-			}
-		case 3:
-			if f.WireType == WireVarint {
-				r.Revision = int64(f.Varint)
-			}
-		case 4:
-			if f.WireType == WireBytes {
-				r.Title = strings.TrimSpace(string(f.Bytes))
-			}
-		case 5:
-			if f.WireType == WireVarint {
-				r.Recurring = f.Varint != 0
-			}
-		case 6:
-			if f.WireType == WireVarint {
-				r.State = int32(f.Varint)
-			}
-		case 7: // VegaActivityStatus (1: kind, 2: text)
-			if f.WireType == WireBytes {
-				af, _ := ParseFields(f.Bytes)
-				for _, a := range af {
-					switch a.Num {
-					case 1:
-						if a.WireType == WireVarint {
-							r.ActivityKind = int32(a.Varint)
-						}
-					case 2:
-						if a.WireType == WireBytes {
-							r.ActivityText = strings.TrimSpace(string(a.Bytes))
-						}
-					}
-				}
-			}
-		case 8:
-			if f.WireType == WireBytes {
-				r.Summary = strings.TrimSpace(string(f.Bytes))
-			}
-		case 9:
-			if f.WireType == WireBytes {
-				if pi := decodeVegaPendingInput(f.Bytes); pi != nil {
-					r.PendingInput = pi
-				}
-			}
-		case 11:
-			if f.WireType == WireBytes {
-				r.CreatedUnix = decodeTimestampSeconds(f.Bytes)
-			}
-		case 12:
-			if f.WireType == WireBytes {
-				r.StartedUnix = decodeTimestampSeconds(f.Bytes)
-			}
-		case 13:
-			if f.WireType == WireBytes {
-				r.EndedUnix = decodeTimestampSeconds(f.Bytes)
-			}
-		case 14:
-			if f.WireType == WireBytes {
-				r.UpdatedUnix = decodeTimestampSeconds(f.Bytes)
-			}
-		case 15:
-			if f.WireType == WireBytes {
-				if st, ok := decodeVegaTrajectoryStep(f.Bytes); ok {
-					r.Steps = append(r.Steps, st)
-				}
-			}
-		case 18:
-			if f.WireType == WireVarint {
-				r.PrimaryKind = int32(f.Varint)
-			}
-		case 101:
-			if f.WireType == WireBytes {
-				r.ConversationID = strings.TrimSpace(string(f.Bytes))
-			}
-		case 103:
-			if f.WireType == WireVarint {
-				r.Source = int32(f.Varint)
-			}
-		case 107:
-			if f.WireType == WireBytes {
-				r.SourceConversationID = strings.TrimSpace(string(f.Bytes))
-			}
-		}
-	}
-	r.StateLabel = VegaRunStateLabel(r.State)
-	if r.RunID == "" && r.Title == "" {
-		return VegaTaskRun{}, false
-	}
-	return r, true
-}
-
-func decodeVegaTrajectoryStep(data []byte) (VegaTrajectoryStep, bool) {
-	fields, err := ParseFields(data)
-	if err != nil {
-		return VegaTrajectoryStep{}, false
-	}
-	var st VegaTrajectoryStep
-	for _, f := range fields {
-		switch f.Num {
-		case 1:
-			if f.WireType == WireVarint {
-				st.State = int32(f.Varint)
-			}
-		case 2:
-			if f.WireType == WireBytes {
-				st.TimestampUnix = decodeTimestampSeconds(f.Bytes)
-			}
-		case 3:
-			if f.WireType == WireBytes {
-				st.Text = strings.TrimSpace(string(f.Bytes))
-			}
-		case 101:
-			if f.WireType == WireVarint {
-				st.Kind = int32(f.Varint)
-			}
-		case 102:
-			if f.WireType == WireBytes {
-				st.Detail = strings.TrimSpace(string(f.Bytes))
-			}
-		case 103:
-			if f.WireType == WireBytes {
-				st.NarrationMarkdown = strings.TrimSpace(string(f.Bytes))
-			}
-		case 104:
-			if f.WireType == WireBytes {
-				st.IconHint = strings.TrimSpace(string(f.Bytes))
-			}
-		}
-	}
-	st.StateLabel = VegaStepStateLabel(st.State)
-	if st.Text == "" && st.Detail == "" && st.NarrationMarkdown == "" {
-		return VegaTrajectoryStep{}, false
-	}
-	return st, true
-}
-
-func decodeVegaPendingInput(data []byte) *VegaPendingInput {
-	fields, err := ParseFields(data)
-	if err != nil {
-		return nil
-	}
-	var pi VegaPendingInput
-	for _, f := range fields {
-		switch f.Num {
-		case 1:
-			if f.WireType == WireBytes {
-				pi.InputID = strings.TrimSpace(string(f.Bytes))
-			}
-		case 2:
-			if f.WireType == WireBytes {
-				pi.ActionChipLabel = strings.TrimSpace(string(f.Bytes))
-			}
-		case 3: // VegaChoiceInput (2: prompt, 3: options, 4: allow_free_text)
-			if f.WireType == WireBytes {
-				cf, _ := ParseFields(f.Bytes)
-				for _, c := range cf {
-					switch c.Num {
-					case 2:
-						if c.WireType == WireBytes {
-							pi.Prompt = strings.TrimSpace(string(c.Bytes))
-						}
-					case 3:
-						if c.WireType == WireBytes {
-							of, _ := ParseFields(c.Bytes)
-							var opt VegaChoiceOption
-							for _, o := range of {
-								if o.WireType != WireBytes {
-									continue
-								}
-								switch o.Num {
-								case 1:
-									opt.OptionID = strings.TrimSpace(string(o.Bytes))
-								case 2:
-									opt.Label = strings.TrimSpace(string(o.Bytes))
-								case 3:
-									opt.Subtitle = strings.TrimSpace(string(o.Bytes))
-								}
-							}
-							if opt.OptionID != "" || opt.Label != "" {
-								pi.Options = append(pi.Options, opt)
-							}
-						}
-					case 4:
-						if c.WireType == WireVarint {
-							pi.AllowFreeText = c.Varint != 0
-						}
-					}
-				}
-			}
-		case 4: // VegaReviewInput (1: heading, 3: confirm_label)
-			if f.WireType == WireBytes {
-				rf, _ := ParseFields(f.Bytes)
-				for _, rv := range rf {
-					if rv.WireType != WireBytes {
-						continue
-					}
-					switch rv.Num {
-					case 1:
-						pi.ReviewHeading = strings.TrimSpace(string(rv.Bytes))
-					case 3:
-						pi.ConfirmLabel = strings.TrimSpace(string(rv.Bytes))
-					}
-				}
-			}
-		case 5:
-			if f.WireType == WireBytes {
-				pi.PendingHash = strings.TrimSpace(string(f.Bytes))
-			}
-		}
-	}
-	if pi.InputID == "" && pi.Prompt == "" && pi.ReviewHeading == "" {
-		return nil
-	}
-	return &pi
 }

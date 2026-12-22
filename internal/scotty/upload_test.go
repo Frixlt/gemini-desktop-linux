@@ -47,10 +47,10 @@ func TestUploaderTwoStepProtocolAndBodyDrain(t *testing.T) {
 				switch step {
 				case 1:
 					if req.URL.String() != UploadEndpoint {
-						t.Fatalf("1단계 URL 불일치: %s", req.URL.String())
+						t.Fatalf("step 1 URL mismatch: %s", req.URL.String())
 					}
 					if req.Header.Get("X-Goog-Upload-Command") != "start" {
-						t.Fatalf("1단계 커맨드 헤더 누락: %q", req.Header.Get("X-Goog-Upload-Command"))
+						t.Fatalf("step 1 command header missing: %q", req.Header.Get("X-Goog-Upload-Command"))
 					}
 					gotStartAuth = req.Header.Get("Authorization")
 					hdr := make(http.Header)
@@ -63,10 +63,10 @@ func TestUploaderTwoStepProtocolAndBodyDrain(t *testing.T) {
 				case 2:
 					startClosedBeforeStep2 = startBody.closed.Load()
 					if req.URL.String() != "https://upload.googleapis.com/upload/session-123" {
-						t.Fatalf("2단계 URL 불일치: %s", req.URL.String())
+						t.Fatalf("step 2 URL mismatch: %s", req.URL.String())
 					}
 					if req.Header.Get("X-Goog-Upload-Command") != "upload, finalize" {
-						t.Fatalf("2단계 커맨드 헤더 누락: %q", req.Header.Get("X-Goog-Upload-Command"))
+						t.Fatalf("step 2 command header missing: %q", req.Header.Get("X-Goog-Upload-Command"))
 					}
 					gotUploadAuth = req.Header.Get("Authorization")
 					gotUploadBody, _ = io.ReadAll(req.Body)
@@ -76,7 +76,7 @@ func TestUploaderTwoStepProtocolAndBodyDrain(t *testing.T) {
 						Body:       io.NopCloser(strings.NewReader("  blob_xyz_999 \n")),
 					}, nil
 				default:
-					t.Fatalf("예상치 못한 추가 HTTP 호출: %d", step)
+					t.Fatalf("unexpected extra HTTP call: %d", step)
 					return nil, nil
 				}
 			}),
@@ -87,22 +87,22 @@ func TestUploaderTwoStepProtocolAndBodyDrain(t *testing.T) {
 	payload := []byte("hello scotty payload")
 	att, err := uploader.Upload(context.Background(), "tok-abc", "notes.txt", "", payload, FileSourceToolGenerated)
 	if err != nil {
-		t.Fatalf("Upload 실패: %v", err)
+		t.Fatalf("Upload failed: %v", err)
 	}
 	if !startClosedBeforeStep2 {
-		t.Fatal("1단계 응답 바디가 2단계 시작 전에 닫히지 않았습니다")
+		t.Fatal("step 1 response body was not closed before step 2 started")
 	}
 	if startBody.readN.Load() == 0 {
-		t.Fatal("1단계 응답 바디가 커넥션 재사용을 위해 소진되지 않았습니다")
+		t.Fatal("step 1 response body was not drained for connection reuse")
 	}
 	if gotStartAuth != "Bearer tok-abc" || gotUploadAuth != "Bearer tok-abc" {
-		t.Fatalf("Authorization 헤더 불일치: start=%q upload=%q", gotStartAuth, gotUploadAuth)
+		t.Fatalf("Authorization header mismatch: start=%q upload=%q", gotStartAuth, gotUploadAuth)
 	}
 	if !bytes.Equal(gotUploadBody, payload) {
-		t.Fatalf("2단계 업로드 바디 불일치: got=%q want=%q", gotUploadBody, payload)
+		t.Fatalf("step 2 upload body mismatch: got=%q want=%q", gotUploadBody, payload)
 	}
 	if att.BlobID != "blob_xyz_999" || att.FileType != FileTypeText || att.FileSource != FileSourceToolGenerated || att.Name != "notes.txt" {
-		t.Fatalf("반환된 BlobAttachment 불일치: %+v", att)
+		t.Fatalf("returned BlobAttachment mismatch: %+v", att)
 	}
 }
 
@@ -123,7 +123,7 @@ func TestUploaderBlocksUntrustedUploadURL(t *testing.T) {
 				Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 					n := calls.Add(1)
 					if n > 1 {
-						t.Errorf("비신뢰 URL(%s)로 2단계 업로드 요청이 전송되었습니다", badURL)
+						t.Errorf("step 2 upload request was sent to untrusted URL (%s)", badURL)
 					}
 					hdr := make(http.Header)
 					hdr.Set("X-Goog-Upload-URL", badURL)
@@ -137,10 +137,10 @@ func TestUploaderBlocksUntrustedUploadURL(t *testing.T) {
 			},
 		}
 		if _, err := uploader.Upload(context.Background(), "tok", "a.txt", "text/plain", []byte("x"), 1); err == nil {
-			t.Fatalf("비신뢰 uploadURL이 차단되지 않았습니다: %q", badURL)
+			t.Fatalf("untrusted uploadURL was not blocked: %q", badURL)
 		}
 		if calls.Load() != 1 {
-			t.Fatalf("비신뢰 URL(%s)에서 1단계 이후 호출이 발생했습니다: calls=%d", badURL, calls.Load())
+			t.Fatalf("unexpected call after step 1 for untrusted URL (%s): calls=%d", badURL, calls.Load())
 		}
 	}
 }
@@ -148,48 +148,48 @@ func TestUploaderBlocksUntrustedUploadURL(t *testing.T) {
 func TestCheckUploadRedirectPolicy(t *testing.T) {
 	prevReq, _ := http.NewRequest(http.MethodPost, "https://push.clients6.google.com/upload/", nil)
 
-	// 타 허용 Google 호스트로 리다이렉트 시 Authorization 헤더 제거
+	// Strip Authorization header when redirecting to another allowed Google host
 	crossGoogleReq, _ := http.NewRequest(http.MethodPost, "https://upload.googleapis.com/session", nil)
 	crossGoogleReq.Header.Set("Authorization", "Bearer secret-tok")
 	if err := checkUploadRedirect(crossGoogleReq, []*http.Request{prevReq}); err != nil {
-		t.Fatalf("허용 Google 호스트 리다이렉트가 실패함: %v", err)
+		t.Fatalf("allowed Google host redirect failed: %v", err)
 	}
 	if got := crossGoogleReq.Header.Get("Authorization"); got != "" {
-		t.Fatalf("타 호스트 리다이렉트 시 Authorization 헤더가 제거되지 않음: %q", got)
+		t.Fatalf("Authorization header was not stripped on cross-host redirect: %q", got)
 	}
 
-	// 비신뢰 외부 호스트 리다이렉트 차단 및 Authorization 제거
+	// Block redirect to untrusted external host and strip Authorization header
 	evilReq, _ := http.NewRequest(http.MethodPost, "https://evil.example.com/capture", nil)
 	evilReq.Header.Set("Authorization", "Bearer secret-tok")
 	if err := checkUploadRedirect(evilReq, []*http.Request{prevReq}); err == nil {
-		t.Fatal("외부 호스트 리다이렉트가 차단되지 않음")
+		t.Fatal("external host redirect was not blocked")
 	}
 	if got := evilReq.Header.Get("Authorization"); got != "" {
-		t.Fatalf("차단된 리다이렉트에서 Authorization 헤더가 제거되지 않음: %q", got)
+		t.Fatalf("Authorization header was not stripped on blocked redirect: %q", got)
 	}
 
-	// HTTP 비암호화 리다이렉트 차단
+	// Block unencrypted HTTP redirect
 	httpReq, _ := http.NewRequest(http.MethodPost, "http://upload.googleapis.com/session", nil)
 	if err := checkUploadRedirect(httpReq, []*http.Request{prevReq}); err == nil {
-		t.Fatal("HTTP 리다이렉트가 차단되지 않음")
+		t.Fatal("HTTP redirect was not blocked")
 	}
 
-	// 리다이렉트 횟수 초과 차단
+	// Block excessive redirect count
 	if err := checkUploadRedirect(crossGoogleReq, make([]*http.Request, 5)); err == nil {
-		t.Fatal("5회 이상 리다이렉트가 차단되지 않음")
+		t.Fatal("5 or more redirects were not blocked")
 	}
 }
 
 func TestDetectMimeTypeAndClassifyFileType(t *testing.T) {
 	pngHeader := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0}
 	if got := DetectMimeType("unknownfile", pngHeader); got != "image/png" {
-		t.Fatalf("PNG 스니핑 실패: got=%q", got)
+		t.Fatalf("PNG MIME sniffing failed: got=%q", got)
 	}
 	if got := DetectMimeType("data.json", nil); got != "application/json" {
-		t.Fatalf("JSON 확장자 MIME 감지 실패: got=%q", got)
+		t.Fatalf("JSON extension MIME detection failed: got=%q", got)
 	}
 	if got := DetectMimeType("noext", nil); got != "application/octet-stream" {
-		t.Fatalf("빈 데이터 기본 MIME 불일치: got=%q", got)
+		t.Fatalf("default MIME mismatch for empty data: got=%q", got)
 	}
 
 	cases := []struct {
@@ -208,6 +208,11 @@ func TestDetectMimeTypeAndClassifyFileType(t *testing.T) {
 		{"application/octet-stream", "deck.pptx", FileTypePowerPoint},
 		{"application/octet-stream", "note.odt", FileTypeODT},
 		{"application/octet-stream", "report.hwpx", FileTypeHWP},
+		{"application/zip", "sheet.xlsx", FileTypeExcel},
+		{"application/zip", "doc.docx", FileTypeWord},
+		{"application/zip", "deck.pptx", FileTypePowerPoint},
+		{"application/zip", "note.odt", FileTypeODT},
+		{"application/zip", "report.hwpx", FileTypeHWP},
 		{"text/plain", "readme.txt", FileTypeText},
 		{"application/octet-stream", "bin.dat", FileTypeUnspecified},
 	}

@@ -12,8 +12,8 @@ import (
 	"time"
 )
 
-// GranularToolNames는 Gemini.app 1.156.8.1774 desktop_computer_use_agent.json의
-// 세분화 Computer Use 26개 도구 목록이다.
+// GranularToolNames lists the 26 granular Computer Use tools
+// from Gemini.app 1.156.8.1774 desktop_computer_use_agent.json.
 var granularToolSet = map[string]struct{}{
 	"click":                {},
 	"double_click":         {},
@@ -43,13 +43,13 @@ var granularToolSet = map[string]struct{}{
 	"run_script":           {},
 }
 
-// IsGranularTool은 주어진 도구 이름이 세분화 Computer Use 도구인지 판별한다.
+// IsGranularTool reports whether the given tool name is a granular Computer Use tool.
 func IsGranularTool(name string) bool {
 	_, ok := granularToolSet[name]
 	return ok
 }
 
-// SOMElement는 read_som으로 열거한 접근성 인터랙티브 요소 좌표다.
+// SOMElement holds the coordinates of an interactive accessibility element enumerated by read_som.
 type SOMElement struct {
 	Index  int    `json:"index"`
 	Role   string `json:"role"`
@@ -65,7 +65,7 @@ var (
 	lastSOMList []SOMElement
 )
 
-// CollectSOMElements는 활성 창의 인터랙티브 접근성 요소를 인덱스 번호와 함께 수집한다.
+// CollectSOMElements collects interactive accessibility elements of the active window with index numbers.
 func CollectSOMElements(ctx context.Context) ([]SOMElement, string) {
 	actx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -129,7 +129,7 @@ for app in desktop:
         break
 print(json.dumps(items, ensure_ascii=False))
 `
-	out, err := exec.CommandContext(actx, "python3", "-c", script).Output()
+	out, err := screenCommand(actx, "python3", "-c", script).Output()
 	if err != nil {
 		return nil, CollectUIState(ctx)
 	}
@@ -143,7 +143,7 @@ print(json.dumps(items, ensure_ascii=False))
 	return elems, CollectUIState(ctx)
 }
 
-// LookupSOMElement는 직전 read_som 결과에서 1-based 인덱스로 요소를 찾는다.
+// LookupSOMElement finds an element by 1-based index from the most recent read_som result.
 func LookupSOMElement(index int) (SOMElement, bool) {
 	somMu.Lock()
 	defer somMu.Unlock()
@@ -155,7 +155,7 @@ func LookupSOMElement(index int) (SOMElement, bool) {
 	return SOMElement{}, false
 }
 
-// GetClipboard는 시스템 클립보드 텍스트를 읽는다(Wayland wl-paste / X11 xclip·xsel 지원).
+// GetClipboard reads text from the system clipboard (supports Wayland wl-paste and X11 xclip/xsel).
 func GetClipboard(ctx context.Context) (string, error) {
 	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -169,15 +169,15 @@ func GetClipboard(ctx context.Context) (string, error) {
 		if _, err := exec.LookPath(args[0]); err != nil {
 			continue
 		}
-		out, err := exec.CommandContext(cctx, args[0], args[1:]...).Output()
+		out, err := screenCommand(cctx, args[0], args[1:]...).Output()
 		if err == nil {
 			return string(out), nil
 		}
 	}
-	return "", fmt.Errorf("클립보드 읽기 도구를 찾을 수 없거나 클립보드가 비어 있습니다 (wl-paste, xclip, xsel 중 하나 필요)")
+	return "", fmt.Errorf("clipboard read tool not found or clipboard is empty (requires wl-paste, xclip, or xsel)")
 }
 
-// SetClipboard는 시스템 클립보드에 텍스트를 설정한다.
+// SetClipboard writes text to the system clipboard.
 func SetClipboard(ctx context.Context, text string) error {
 	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -191,17 +191,17 @@ func SetClipboard(ctx context.Context, text string) error {
 		if _, err := exec.LookPath(args[0]); err != nil {
 			continue
 		}
-		cmd := exec.CommandContext(cctx, args[0], args[1:]...)
+		cmd := screenCommand(cctx, args[0], args[1:]...)
 		cmd.Stdin = strings.NewReader(text)
 		if err := cmd.Run(); err == nil {
 			return nil
 		}
 	}
-	return fmt.Errorf("클립보드 쓰기 도구를 찾을 수 없습니다 (wl-copy, xclip, xsel 중 하나 필요)")
+	return fmt.Errorf("clipboard write tool not found (requires wl-copy, xclip, or xsel)")
 }
 
-// BuildGranularActionScript는 세분화 CUA 도구 호출을 안전한 Python 실행 코드로 변환한다.
-// x/y 좌표는 공식 desktop_computer_use_agent.json 규격(0..999 정규화 좌표)을 따른다.
+// BuildGranularActionScript converts a granular CUA tool call into safe Python code.
+// x/y coordinates follow the official desktop_computer_use_agent.json spec (normalized 0..999).
 func BuildGranularActionScript(name string, args map[string]any) (string, error) {
 	switch name {
 	case "click", "double_click", "triple_click", "right_click", "middle_click", "mouse_down", "mouse_up", "move":
@@ -310,6 +310,13 @@ func BuildGranularActionScript(name string, args map[string]any) (string, error)
 			return "", fmt.Errorf("open_app requires AppName")
 		}
 		return fmt.Sprintf("open_app(%s)\n", strconv.Quote(appName)), nil
+
+	case "launch_desktop": // open_app verified as an installed desktop app by the guard
+		id := strings.TrimSpace(strVal(args, "id"))
+		if id == "" {
+			return "", fmt.Errorf("launch_desktop requires id")
+		}
+		return fmt.Sprintf("launch_desktop(%s)\n", strconv.Quote(id)), nil
 
 	case "click_element":
 		idx := intVal(args, 0, "ElementIndex", "element_index", "index")

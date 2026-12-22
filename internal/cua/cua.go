@@ -5,8 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"image"
-	"image/jpeg"
 	_ "image/png"
 	"os"
 	"os/exec"
@@ -20,23 +18,23 @@ import (
 
 var cuaPaused atomic.Bool
 
-// TakeControl은 CUA 자동화 실행을 일시정지 상태로 전환해 사용자에게 제어권을 넘긴다.
+// TakeControl pauses CUA automation and yields control back to the user.
 func TakeControl() {
 	cuaPaused.Store(true)
 }
 
-// GiveBack은 CUA 자동화 실행을 재개 가능한 상태로 복구한다.
+// GiveBack restores CUA automation to a resumable state.
 func GiveBack() {
 	cuaPaused.Store(false)
 }
 
-// IsControlPaused는 현재 사용자가 CUA 제어권을 가져간 일시정지 상태인지 반환한다.
+// IsControlPaused reports whether CUA automation is currently paused because the user took control.
 func IsControlPaused() bool {
 	return cuaPaused.Load()
 }
 
-// acquireIdleInhibit는 CUA 실행 중 Linux 화면 절전/잠금을 방지하는 systemd-inhibit 세션을 연다.
-// systemd-inhibit이 없거나 권한이 없는 환경에서는 no-op 해제 함수를 반환한다.
+// acquireIdleInhibit opens a systemd-inhibit session to prevent Linux screen sleep/locking during CUA execution.
+// Returns a no-op release function when systemd-inhibit is unavailable or lacks permissions.
 func acquireIdleInhibit(ctx context.Context) func() {
 	bin, err := exec.LookPath("systemd-inhibit")
 	if err != nil {
@@ -119,7 +117,7 @@ func killProcessGroup(cmd *exec.Cmd) {
 	_ = cmd.Process.Kill()
 }
 
-// ExecutionResult는 ui_control 실행 결과와 캡처된 스크린샷, UI 트리 상태를 담는다.
+// ExecutionResult holds the ui_control execution output, captured screenshot, and UI tree state.
 type ExecutionResult struct {
 	Stdout         string
 	Stderr         string
@@ -129,11 +127,66 @@ type ExecutionResult struct {
 	UIState        string
 }
 
-// RunUIControl은 macOS Gemini.app의 CUAScriptRuntime과 호환되는 Python 환경을 구성해
-// Wayland(Hyprland: hyprctl + grim + wtype) 및 X11(xdotool + import)에서 GUI 자동화를 수행한다.
+// RunOptions configures optional runtime parameters for CUA execution.
+type RunOptions struct {
+	PreferredBrowser  string
+	BrowserPermission string
+}
+
+var (
+	cuaBrowserMu         sync.RWMutex
+	cuaPreferredBrowser  string
+	cuaBrowserPermission string
+)
+
+// SetBrowserConfig sets default browser selection and permission values used by RunUIControl.
+func SetBrowserConfig(preferredBrowser, browserPermission string) {
+	cuaBrowserMu.Lock()
+	cuaPreferredBrowser = strings.TrimSpace(preferredBrowser)
+	cuaBrowserPermission = strings.ToLower(strings.TrimSpace(browserPermission))
+	cuaBrowserMu.Unlock()
+}
+
+// GetBrowserConfig returns the default browser selection and permission values used by RunUIControl.
+func GetBrowserConfig() (preferredBrowser, browserPermission string) {
+	cuaBrowserMu.RLock()
+	defer cuaBrowserMu.RUnlock()
+	return cuaPreferredBrowser, cuaBrowserPermission
+}
+
+func buildCUAEnv(baseEnv []string, opts RunOptions) []string {
+	out := make([]string, 0, len(baseEnv)+2)
+	for _, entry := range baseEnv {
+		if strings.HasPrefix(entry, "GEMINI_BROWSER=") || strings.HasPrefix(entry, "GEMINI_BROWSER_PERMISSION=") {
+			continue
+		}
+		out = append(out, entry)
+	}
+	if pref := strings.TrimSpace(opts.PreferredBrowser); pref != "" {
+		out = append(out, "GEMINI_BROWSER="+pref)
+	}
+	perm := strings.ToLower(strings.TrimSpace(opts.BrowserPermission))
+	if perm == "" {
+		perm = "always"
+	}
+	out = append(out, "GEMINI_BROWSER_PERMISSION="+perm)
+	return out
+}
+
+// RunUIControl configures a Python environment compatible with macOS Gemini.app's CUAScriptRuntime
+// to perform GUI automation on Wayland (Hyprland: hyprctl + grim + wtype) and X11 (xdotool + import).
 func RunUIControl(ctx context.Context, code string, captureScreenshot bool) (*ExecutionResult, error) {
+	pref, perm := GetBrowserConfig()
+	return RunUIControlWithOptions(ctx, code, captureScreenshot, RunOptions{
+		PreferredBrowser:  pref,
+		BrowserPermission: perm,
+	})
+}
+
+// RunUIControlWithOptions executes Python GUI automation with explicit browser options passed via env vars.
+func RunUIControlWithOptions(ctx context.Context, code string, captureScreenshot bool, opts RunOptions) (*ExecutionResult, error) {
 	if IsControlPaused() {
-		return nil, fmt.Errorf("사용자가 제어권을 가져가 Computer Use가 일시정지 상태입니다 (GiveBack 호출 후 재개 가능)")
+		return nil, fmt.Errorf("Computer Use is paused because the user took control (call GiveBack to resume)")
 	}
 	releaseInhibit := acquireIdleInhibit(ctx)
 	defer releaseInhibit()
@@ -156,7 +209,8 @@ func RunUIControl(ctx context.Context, code string, captureScreenshot bool) (*Ex
 	runCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(runCtx, "python3", scriptFile)
+	cmd := screenCommand(runCtx, "python3", scriptFile)
+	cmd.Env = buildCUAEnv(os.Environ(), opts)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		killProcessGroup(cmd)
@@ -178,6 +232,12 @@ func RunUIControl(ctx context.Context, code string, captureScreenshot bool) (*Ex
 		}
 	}
 
+	if captureScreenshot { // give the compositor a moment to render the result
+		select {
+		case <-time.After(150 * time.Millisecond):
+		case <-ctx.Done():
+		}
+	}
 	uiState := ""
 	if ctx.Err() == nil {
 		uiState = CollectUIState(ctx)
@@ -190,18 +250,18 @@ func RunUIControl(ctx context.Context, code string, captureScreenshot bool) (*Ex
 	}
 
 	if captureScreenshot && ctx.Err() == nil {
-		if _, err := os.Stat(shotPath); err != nil {
-			_ = takeScreenshotPNG(ctx, shotPath)
-		}
+		// Prefer the screenshot taken by the script itself; otherwise capture the current screen.
 		if pngBytes, err := os.ReadFile(shotPath); err == nil && len(pngBytes) > 0 {
 			res.ScreenshotJPEG, res.ScreenshotMime = encodeScreenshot(pngBytes)
+		} else if shot, mime, err := CaptureScreenshotBytes(ctx, ""); err == nil {
+			res.ScreenshotJPEG, res.ScreenshotMime = shot, mime
 		}
 	}
 
 	return res, nil
 }
 
-// CollectUIState는 Hyprland 창 목록·포그라운드 창 정보와 AT-SPI2 접근성 트리를 병렬 조회해 반환한다.
+// CollectUIState queries Hyprland window/active-window info and the AT-SPI2 accessibility tree in parallel.
 func CollectUIState(ctx context.Context) string {
 	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -215,13 +275,13 @@ func CollectUIState(ctx context.Context) string {
 	wg.Add(3)
 	go func() {
 		defer wg.Done()
-		if out, err := exec.CommandContext(cctx, "hyprctl", "activewindow", "-j").Output(); err == nil {
+		if out, err := screenCommand(cctx, "hyprctl", "activewindow", "-j").Output(); err == nil {
 			activeOut = out
 		}
 	}()
 	go func() {
 		defer wg.Done()
-		if out, err := exec.CommandContext(cctx, "hyprctl", "clients", "-j").Output(); err == nil {
+		if out, err := screenCommand(cctx, "hyprctl", "clients", "-j").Output(); err == nil {
 			clientOut = out
 		}
 	}()
@@ -260,7 +320,7 @@ func CollectUIState(ctx context.Context) string {
 	return strings.TrimSpace(sb.String())
 }
 
-// collectATSPITree는 pyatspi가 설치된 환경에서 포커스된 앱의 인터랙티브 UI 요소 요약을 수집한다.
+// collectATSPITree collects a summary of interactive UI elements for the focused app when pyatspi is available.
 func collectATSPITree(ctx context.Context) string {
 	actx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
@@ -317,16 +377,21 @@ for app in desktop:
         break
 print("\n".join(lines))
 `
-	out, err := exec.CommandContext(actx, "python3", "-c", script).Output()
+	out, err := screenCommand(actx, "python3", "-c", script).Output()
 	if err != nil {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
 }
 
-// CaptureScreenshotBytes는 현재 화면 스크린샷을 촬영해 JPEG(폴백 PNG) 바이트와 MIME 타입을 반환한다.
-// savePath가 비어 있지 않으면 해당 경로에 원본 PNG를 저장한다.
+// CaptureScreenshotBytes captures the current screen and returns JPEG (falling back to PNG) bytes and its MIME type.
+// If savePath is non-empty, the original PNG is also saved to that path.
 func CaptureScreenshotBytes(ctx context.Context, savePath string) ([]byte, string, error) {
+	if strings.TrimSpace(savePath) == "" {
+		if jpg, err := captureFastJPEG(ctx); err == nil {
+			return jpg, "image/jpeg", nil
+		}
+	}
 	tmpDir, err := os.MkdirTemp("", "gemini-cua-shot-*")
 	if err != nil {
 		return nil, "", err
@@ -357,12 +422,12 @@ func takeScreenshotPNG(ctx context.Context, outPath string) error {
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if _, err := exec.LookPath("grim"); err == nil {
-		return exec.CommandContext(cctx, "grim", outPath).Run()
+		return screenCommand(cctx, "grim", outPath).Run()
 	}
 	if _, err := exec.LookPath("import"); err == nil {
-		return exec.CommandContext(cctx, "import", "-window", "root", outPath).Run()
+		return screenCommand(cctx, "import", "-window", "root", outPath).Run()
 	}
-	return fmt.Errorf("스크린샷 도구를 찾을 수 없습니다 (grim 또는 imagemagick 필요)")
+	return fmt.Errorf("screenshot tool not found (requires grim or imagemagick)")
 }
 
 func encodeScreenshot(pngBytes []byte) ([]byte, string) {
@@ -370,497 +435,4 @@ func encodeScreenshot(pngBytes []byte) ([]byte, string) {
 		return jpgBytes, "image/jpeg"
 	}
 	return pngBytes, "image/png"
-}
-
-func pngToJPEG(pngData []byte) ([]byte, error) {
-	img, _, err := image.Decode(bytes.NewReader(pngData))
-	if err != nil {
-		return nil, err
-	}
-	var out bytes.Buffer
-	if err := jpeg.Encode(&out, img, &jpeg.Options{Quality: 82}); err != nil {
-		return nil, err
-	}
-	return out.Bytes(), nil
-}
-
-func buildPythonPrelude(shotPath string) string {
-	return fmt.Sprintf(`import os, subprocess, time, shutil, json, socket, struct
-
-_SHOT_PATH = %q
-
-def _run(cmd):
-    return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-
-def _wl_str(s):
-    b = s.encode("utf-8") + b"\x00"
-    pad = (4 - (len(b) %% 4)) %% 4
-    return struct.pack("<I", len(b)) + b + (b"\x00" * pad)
-
-def _wl_msg(oid, op, payload=b""):
-    size = 8 + len(payload)
-    return struct.pack("<II", oid, (size << 16) | op) + payload
-
-class _WlrVirtualPointer:
-    def __init__(self):
-        runtime = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
-        disp = os.environ.get("WAYLAND_DISPLAY", "")
-        if not disp:
-            raise RuntimeError("WAYLAND_DISPLAY not set")
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.settimeout(3.0)
-        self.sock.connect(os.path.join(runtime, disp))
-        self.next_id = 2
-        reg_id = self._alloc_id()
-        cb_id = self._alloc_id()
-        self.sock.sendall(
-            _wl_msg(1, 1, struct.pack("<I", reg_id))
-            + _wl_msg(1, 0, struct.pack("<I", cb_id))
-        )
-        self.globals = {}
-        self._read_until_callback(reg_id, cb_id)
-        if "zwlr_virtual_pointer_manager_v1" not in self.globals:
-            self.sock.close()
-            raise RuntimeError("zwlr_virtual_pointer_manager_v1 not supported")
-        mgr_name, mgr_ver = self.globals["zwlr_virtual_pointer_manager_v1"]
-        self.mgr_id = self._alloc_id()
-        bind_payload = (
-            struct.pack("<I", mgr_name)
-            + _wl_str("zwlr_virtual_pointer_manager_v1")
-            + struct.pack("<II", min(mgr_ver, 2), self.mgr_id)
-        )
-        self.ptr_id = self._alloc_id()
-        create_payload = struct.pack("<II", 0, self.ptr_id)
-        self.sock.sendall(
-            _wl_msg(reg_id, 0, bind_payload) + _wl_msg(self.mgr_id, 0, create_payload)
-        )
-        self.sync()
-        self._last_x = 0
-        self._last_y = 0
-
-    def _alloc_id(self):
-        i = self.next_id
-        self.next_id += 1
-        return i
-
-    def _read_until_callback(self, reg_id, cb_id):
-        buf = b""
-        while True:
-            chunk = self.sock.recv(4096)
-            if not chunk:
-                break
-            buf += chunk
-            malformed = False
-            while len(buf) >= 8:
-                oid, sz_op = struct.unpack("<II", buf[:8])
-                sz, op = sz_op >> 16, sz_op & 0xFFFF
-                if sz < 8:
-                    malformed = True
-                    break
-                if len(buf) < sz:
-                    break
-                payload = buf[8:sz]
-                buf = buf[sz:]
-                if oid == reg_id and op == 0:
-                    name, slen = struct.unpack("<II", payload[:8])
-                    iface = payload[8 : 8 + slen - 1].decode("utf-8", "replace")
-                    ver_off = 8 + ((slen + 3) & ~3)
-                    ver = struct.unpack("<I", payload[ver_off : ver_off + 4])[0]
-                    self.globals[iface] = (name, ver)
-                elif oid == cb_id and op == 0:
-                    return
-            if malformed:
-                break
-
-    def sync(self):
-        cb_id = self._alloc_id()
-        self.sock.sendall(_wl_msg(1, 0, struct.pack("<I", cb_id)))
-        self._read_until_callback(-1, cb_id)
-
-    def _ts(self):
-        return int(time.monotonic() * 1000) & 0xFFFFFFFF
-
-    def _bounds(self):
-        if shutil.which("hyprctl"):
-            r = _run(["hyprctl", "monitors", "-j"])
-            if r.returncode == 0 and r.stdout.strip():
-                mons = json.loads(r.stdout)
-                if mons:
-                    def _safe_scale(m):
-                        try:
-                            sc = float(m.get("scale", 1.0))
-                        except (TypeError, ValueError):
-                            return 1.0
-                        return sc if sc > 0 else 1.0
-                    min_x = min(m["x"] for m in mons)
-                    min_y = min(m["y"] for m in mons)
-                    max_x = max(m["x"] + int(round(m["width"] / _safe_scale(m))) for m in mons)
-                    max_y = max(m["y"] + int(round(m["height"] / _safe_scale(m))) for m in mons)
-                    return min_x, min_y, max(1, max_x - min_x), max(1, max_y - min_y)
-        return 0, 0, 1920, 1080
-
-    def move_abs(self, x, y):
-        min_x, min_y, w, h = self._bounds()
-        lx = max(0, min(w - 1, int(x) - min_x))
-        ly = max(0, min(h - 1, int(y) - min_y))
-        self._last_x = int(x)
-        self._last_y = int(y)
-        self.sock.sendall(
-            _wl_msg(self.ptr_id, 1, struct.pack("<IIIII", self._ts(), lx, ly, w, h))
-            + _wl_msg(self.ptr_id, 4)
-        )
-        self.sync()
-
-    def button(self, code, pressed):
-        self.sock.sendall(
-            _wl_msg(self.ptr_id, 2, struct.pack("<III", self._ts(), code, 1 if pressed else 0))
-            + _wl_msg(self.ptr_id, 4)
-        )
-        self.sync()
-
-    def scroll(self, dx, dy):
-        for axis, delta in ((0, dy), (1, dx)):
-            if not delta:
-                continue
-            steps = max(1, min(20, abs(int(delta))))
-            step_px = 15 if delta > 0 else -15
-            disc = 1 if delta > 0 else -1
-            val_fixed = int(step_px * 256)
-            for _ in range(steps):
-                self.sock.sendall(
-                    _wl_msg(self.ptr_id, 5, struct.pack("<I", 0))
-                    + _wl_msg(self.ptr_id, 7, struct.pack("<IIii", self._ts(), axis, val_fixed, disc))
-                    + _wl_msg(self.ptr_id, 4)
-                )
-                self.sync()
-                time.sleep(0.03)
-
-_WLR_PTR = None
-_WLR_INIT_FAILED = False
-
-def _get_wlr_ptr():
-    global _WLR_PTR, _WLR_INIT_FAILED
-    if _WLR_PTR is not None:
-        return _WLR_PTR
-    if _WLR_INIT_FAILED:
-        return None
-    try:
-        _WLR_PTR = _WlrVirtualPointer()
-        return _WLR_PTR
-    except Exception:
-        _WLR_INIT_FAILED = True
-        return None
-
-_BTN_LINUX = {"left": 272, "right": 273, "middle": 274}
-_MOD_ALIAS = {
-    "cmd": "super", "command": "super", "meta": "super", "win": "super", "super": "super", "logo": "super",
-    "ctrl": "ctrl", "control": "ctrl",
-    "alt": "alt", "opt": "alt", "option": "alt",
-    "shift": "shift",
-}
-_KEY_ALIAS = {
-    "enter": "Return", "return": "Return", "esc": "Escape", "escape": "Escape",
-    "tab": "Tab", "space": "space", "backspace": "BackSpace", "delete": "Delete",
-    "up": "Up", "down": "Down", "left": "Left", "right": "Right",
-    "home": "Home", "end": "End", "pageup": "Page_Up", "pagedown": "Page_Down",
-}
-
-def _norm_key(k):
-    s = str(k).strip()
-    return _KEY_ALIAS.get(s.lower(), s)
-
-def _screen_bounds():
-    vp = _get_wlr_ptr()
-    if vp is not None:
-        return vp._bounds()
-    if shutil.which("hyprctl"):
-        r = _run(["hyprctl", "monitors", "-j"])
-        if r.returncode == 0 and r.stdout.strip():
-            try:
-                mons = json.loads(r.stdout)
-                if mons:
-                    def _sc(m):
-                        try:
-                            sc = float(m.get("scale", 1.0))
-                            return sc if sc > 0 else 1.0
-                        except (TypeError, ValueError):
-                            return 1.0
-                    min_x = min(m["x"] for m in mons)
-                    min_y = min(m["y"] for m in mons)
-                    max_x = max(m["x"] + int(round(m["width"] / _sc(m))) for m in mons)
-                    max_y = max(m["y"] + int(round(m["height"] / _sc(m))) for m in mons)
-                    return min_x, min_y, max(1, max_x - min_x), max(1, max_y - min_y)
-            except Exception:
-                pass
-    if shutil.which("xdotool"):
-        r = _run(["xdotool", "getdisplaygeometry"])
-        if r.returncode == 0 and r.stdout.strip():
-            parts = r.stdout.strip().split()
-            if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
-                return 0, 0, max(1, int(parts[0])), max(1, int(parts[1]))
-    return 0, 0, 1920, 1080
-
-def norm_to_abs(nx, ny):
-    min_x, min_y, w, h = _screen_bounds()
-    cx = max(0.0, min(999.0, float(nx)))
-    cy = max(0.0, min(999.0, float(ny)))
-    ax = min_x + int(round((cx / 999.0) * max(1, w - 1)))
-    ay = min_y + int(round((cy / 999.0) * max(1, h - 1)))
-    return ax, ay
-
-def move_to(x, y):
-    vp = _get_wlr_ptr()
-    if vp is not None:
-        vp.move_abs(x, y)
-        return
-    if shutil.which("xdotool"):
-        _run(["xdotool", "mousemove", str(int(x)), str(int(y))])
-    elif shutil.which("ydotool"):
-        _run(["ydotool", "mousemove", "--absolute", "-x", str(int(x)), "-y", str(int(y))])
-
-def click(x=None, y=None, button="left"):
-    b_name = str(button).lower()
-    vp = _get_wlr_ptr()
-    if vp is not None:
-        if x is not None and y is not None:
-            vp.move_abs(x, y)
-            time.sleep(0.05)
-        code = _BTN_LINUX.get(b_name, 272)
-        vp.button(code, True)
-        time.sleep(0.04)
-        vp.button(code, False)
-        return
-    if x is not None and y is not None:
-        move_to(x, y)
-        time.sleep(0.05)
-    btn_map = {"left": "1", "middle": "2", "right": "3"}
-    b = btn_map.get(b_name, "1")
-    if shutil.which("ydotool"):
-        code_map = {"1": "0xC0", "2": "0xC2", "3": "0xC1"}
-        _run(["ydotool", "click", code_map.get(b, "0xC0")])
-    elif shutil.which("xdotool"):
-        _run(["xdotool", "click", b])
-
-def double_click(x=None, y=None):
-    click(x, y, "left")
-    time.sleep(0.08)
-    click(None, None, "left")
-
-def triple_click(x=None, y=None):
-    click(x, y, "left")
-    time.sleep(0.07)
-    click(None, None, "left")
-    time.sleep(0.07)
-    click(None, None, "left")
-
-def right_click(x=None, y=None):
-    click(x, y, "right")
-
-def middle_click(x=None, y=None):
-    click(x, y, "middle")
-
-def mouse_down(x=None, y=None, button="left"):
-    b_name = str(button).lower()
-    vp = _get_wlr_ptr()
-    if vp is not None:
-        if x is not None and y is not None:
-            vp.move_abs(x, y)
-            time.sleep(0.04)
-        vp.button(_BTN_LINUX.get(b_name, 272), True)
-        return
-    if x is not None and y is not None:
-        move_to(x, y)
-        time.sleep(0.04)
-    btn_map = {"left": "1", "middle": "2", "right": "3"}
-    b = btn_map.get(b_name, "1")
-    if shutil.which("ydotool"):
-        down_map = {"1": "0x40", "2": "0x42", "3": "0x41"}
-        _run(["ydotool", "click", down_map.get(b, "0x40")])
-    elif shutil.which("xdotool"):
-        _run(["xdotool", "mousedown", b])
-
-def mouse_up(x=None, y=None, button="left"):
-    b_name = str(button).lower()
-    vp = _get_wlr_ptr()
-    if vp is not None:
-        if x is not None and y is not None:
-            vp.move_abs(x, y)
-            time.sleep(0.04)
-        vp.button(_BTN_LINUX.get(b_name, 272), False)
-        return
-    if x is not None and y is not None:
-        move_to(x, y)
-        time.sleep(0.04)
-    btn_map = {"left": "1", "middle": "2", "right": "3"}
-    b = btn_map.get(b_name, "1")
-    if shutil.which("ydotool"):
-        up_map = {"1": "0x80", "2": "0x82", "3": "0x81"}
-        _run(["ydotool", "click", up_map.get(b, "0x80")])
-    elif shutil.which("xdotool"):
-        _run(["xdotool", "mouseup", b])
-
-def drag_to(x, y, button="left", start_x=None, start_y=None):
-    b_name = str(button).lower()
-    vp = _get_wlr_ptr()
-    if vp is not None:
-        if start_x is not None and start_y is not None:
-            vp.move_abs(start_x, start_y)
-            time.sleep(0.04)
-        sx, sy = vp._last_x, vp._last_y
-        code = _BTN_LINUX.get(b_name, 272)
-        vp.button(code, True)
-        time.sleep(0.04)
-        steps = 6
-        for i in range(1, steps + 1):
-            nx = sx + (int(x) - sx) * i // steps
-            ny = sy + (int(y) - sy) * i // steps
-            vp.move_abs(nx, ny)
-            time.sleep(0.02)
-        vp.button(code, False)
-        return
-    btn_map = {"left": "1", "middle": "2", "right": "3"}
-    b = btn_map.get(b_name, "1")
-    if start_x is not None and start_y is not None:
-        move_to(start_x, start_y)
-        time.sleep(0.04)
-    if shutil.which("ydotool"):
-        down_map = {"1": "0x40", "2": "0x42", "3": "0x41"}
-        up_map = {"1": "0x80", "2": "0x82", "3": "0x81"}
-        _run(["ydotool", "click", down_map.get(b, "0x40")])
-        time.sleep(0.05)
-        move_to(x, y)
-        time.sleep(0.05)
-        _run(["ydotool", "click", up_map.get(b, "0x80")])
-    elif shutil.which("xdotool"):
-        _run(["xdotool", "mousedown", b, "mousemove", "--sync", str(int(x)), str(int(y)), "mouseup", b])
-    else:
-        move_to(x, y)
-
-def type_text(text):
-    if shutil.which("wtype"):
-        _run(["wtype", "--", str(text)])
-    elif shutil.which("xdotool"):
-        _run(["xdotool", "type", "--clearmodifiers", "--", str(text)])
-
-def _validate_key_token(token, label="key"):
-    s = str(token).strip()
-    if not s or s.startswith("-"):
-        raise ValueError(f"invalid {label}: {token!r}")
-    return s
-
-def press_key(key):
-    raw = _validate_key_token(key, "key")
-    nk = _validate_key_token(_norm_key(raw), "key")
-    if shutil.which("wtype"):
-        _run(["wtype", "-k", nk])
-    elif shutil.which("xdotool"):
-        _run(["xdotool", "key", nk])
-
-def key_down(key):
-    raw = _validate_key_token(key, "key")
-    nk = _validate_key_token(_norm_key(raw), "key")
-    if shutil.which("wtype"):
-        _run(["wtype", "-P", nk])
-    elif shutil.which("xdotool"):
-        _run(["xdotool", "keydown", nk])
-
-def key_up(key):
-    raw = _validate_key_token(key, "key")
-    nk = _validate_key_token(_norm_key(raw), "key")
-    if shutil.which("wtype"):
-        _run(["wtype", "-p", nk])
-    elif shutil.which("xdotool"):
-        _run(["xdotool", "keyup", nk])
-
-def hotkey(*keys):
-    if not keys:
-        return
-    mods = []
-    for k in keys[:-1]:
-        raw_m = _validate_key_token(k, "modifier")
-        m = _validate_key_token(_MOD_ALIAS.get(raw_m.lower(), raw_m.lower()), "modifier")
-        mods.append(m)
-    raw_last = _validate_key_token(keys[-1], "key")
-    last = _validate_key_token(_norm_key(raw_last), "key")
-    if shutil.which("wtype"):
-        args = ["wtype"]
-        for m in mods:
-            args += ["-M", m]
-        args += ["-k", last]
-        for m in reversed(mods):
-            args += ["-m", m]
-        _run(args)
-    elif shutil.which("xdotool"):
-        _run(["xdotool", "key", "+".join(mods + [last])])
-
-def scroll(dx=0, dy=0, x=None, y=None):
-    vp = _get_wlr_ptr()
-    if vp is not None:
-        if x is not None and y is not None:
-            vp.move_abs(x, y)
-            time.sleep(0.04)
-        vp.scroll(dx, dy)
-        return
-    if x is not None and y is not None:
-        move_to(x, y)
-    if shutil.which("xdotool") and dy != 0:
-        btn = "4" if dy > 0 else "5"
-        _run(["xdotool", "click", "--repeat", str(abs(int(dy))), btn])
-
-def wait(seconds=1.0):
-    time.sleep(float(seconds))
-
-def open_app(name):
-    s = str(name).strip()
-    if not s:
-        return
-    if s.lower() == "default_web_browser":
-        env_browser = os.environ.get("BROWSER", "").strip()
-        if env_browser and shutil.which(env_browser):
-            subprocess.Popen([env_browser], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            return
-        if shutil.which("xdg-settings"):
-            r = _run(["xdg-settings", "get", "default-web-browser"])
-            desktop_id = r.stdout.strip()
-            if desktop_id and shutil.which("gtk-launch") and " " not in desktop_id and "/" not in desktop_id and not desktop_id.startswith("-"):
-                if _run(["gtk-launch", desktop_id]).returncode == 0:
-                    return
-        for cand in ("chromium", "google-chrome", "firefox", "brave"):
-            if shutil.which(cand):
-                subprocess.Popen([cand], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                return
-        raise RuntimeError("default_web_browser not found")
-    if shutil.which(s):
-        subprocess.Popen([s], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        return
-    if shutil.which("gtk-launch") and " " not in s and "/" not in s and not s.startswith("-"):
-        r = _run(["gtk-launch", s])
-        if r.returncode == 0:
-            return
-    raise RuntimeError(f"application not found: {s}")
-
-def open_application(name):
-    return open_app(name)
-
-def screenshot():
-    if shutil.which("grim"):
-        _run(["grim", _SHOT_PATH])
-    elif shutil.which("import"):
-        _run(["import", "-window", "root", _SHOT_PATH])
-    return _SHOT_PATH
-
-def observe_window():
-    if shutil.which("hyprctl"):
-        r = _run(["hyprctl", "activewindow", "-j"])
-        return r.stdout
-    return ""
-
-read_screen = observe_window
-read_som = observe_window
-handleClick = click
-handleType = type_text
-handleMove = move_to
-handleWait = wait
-handleTakeScreenshot = screenshot
-`, shotPath)
 }

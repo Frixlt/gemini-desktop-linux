@@ -6,13 +6,13 @@ import (
 )
 
 // =========================================================================
-// Gemini.app 1.150.3.1601 실측 Protobuf 코덱
+// Observed Gemini.app 1.150.3.1601 Protobuf codec
 //   - BranchConversation (ROBINClientBranchConversationRequest/Response)
 //   - ListSkills / SetSkillEnabled (ROBINClientSkill)
 //   - CheckGeminiQuota (ROBINQuotaCheckGeminiQuotaRequest/Response)
 // =========================================================================
 
-// EncodeBranchConversationRequest는 ROBINClientBranchConversationRequest를 인코딩한다.
+// EncodeBranchConversationRequest encodes ROBINClientBranchConversationRequest.
 //
 //	1: string conversation_id
 //	2: string request_id
@@ -29,7 +29,7 @@ func EncodeBranchConversationRequest(metadata []byte, conversationID, requestID,
 	return b.Bytes()
 }
 
-// DecodeBranchConversationResponse는 ROBINClientBranchConversationResponse에서 분기된 대화 요약을 디코딩한다.
+// DecodeBranchConversationResponse decodes the branched conversation summary from ROBINClientBranchConversationResponse.
 //
 //	1: ROBINConversation conversation
 //	1000: ROBINResponseMetadata response_metadata
@@ -50,7 +50,7 @@ func DecodeBranchConversationResponse(data []byte) (*ConversationSummary, error)
 	return &ConversationSummary{}, nil
 }
 
-// RemoteSkill은 서버(ListSkills/SetSkillEnabled)의 ROBINClientSkill 요약이다.
+// RemoteSkill is a summary of ROBINClientSkill from the server (ListSkills/SetSkillEnabled).
 type RemoteSkill struct {
 	SkillID         string `json:"skill_id"`
 	DisplayName     string `json:"display_name"`
@@ -68,13 +68,13 @@ type RemoteSkill struct {
 	Origin          int32  `json:"origin,omitempty"`
 }
 
-// ListSkillsResult는 ListSkills 응답 결과다.
+// ListSkillsResult holds the decoded ListSkills response.
 type ListSkillsResult struct {
 	Skills        []RemoteSkill `json:"skills"`
 	NextPageToken string        `json:"next_page_token,omitempty"`
 }
 
-// EncodeListSkillsRequest는 ROBINClientListSkillsRequest를 인코딩한다.
+// EncodeListSkillsRequest encodes ROBINClientListSkillsRequest.
 //
 //	1: ROBINRequestMetadata request_metadata
 //	2: bool include_content
@@ -93,7 +93,7 @@ func EncodeListSkillsRequest(metadata []byte, includeContent bool, pageSize int3
 	return b.Bytes()
 }
 
-// DecodeListSkillsResponse는 ROBINClientListSkillsResponse를 디코딩한다.
+// DecodeListSkillsResponse decodes ROBINClientListSkillsResponse.
 //
 //	1: repeated ROBINClientSkill skills
 //	2: ROBINResponseMetadata response_metadata
@@ -123,7 +123,7 @@ func DecodeListSkillsResponse(data []byte) (*ListSkillsResult, error) {
 	return res, nil
 }
 
-// EncodeSetSkillEnabledRequest는 ROBINClientSetSkillEnabledRequest를 인코딩한다.
+// EncodeSetSkillEnabledRequest encodes ROBINClientSetSkillEnabledRequest.
 //
 //	1: string skill_id
 //	2: bool enabled
@@ -138,7 +138,7 @@ func EncodeSetSkillEnabledRequest(metadata []byte, skillID string, enabled bool)
 	return b.Bytes()
 }
 
-// DecodeSetSkillEnabledResponse는 ROBINClientSetSkillEnabledResponse를 디코딩한다.
+// DecodeSetSkillEnabledResponse decodes ROBINClientSetSkillEnabledResponse.
 //
 //	1: ROBINClientSkill skill
 //	2: ROBINResponseMetadata response_metadata
@@ -228,14 +228,14 @@ func decodeRemoteSkill(data []byte) (RemoteSkill, error) {
 	return sk, nil
 }
 
-// QuotaContext는 ROBINQuotaContext(mode/action/user_tier)다.
+// QuotaContext represents ROBINQuotaContext (mode/action/user_tier).
 type QuotaContext struct {
 	Mode     int32 `json:"mode,omitempty"`
 	Action   int32 `json:"action,omitempty"`
 	UserTier int32 `json:"user_tier,omitempty"`
 }
 
-// GeminiQuotaItem은 CheckGeminiQuotaResponse.quota_info의 단일 항목이다.
+// GeminiQuotaItem represents a single entry in CheckGeminiQuotaResponse.quota_info.
 type GeminiQuotaItem struct {
 	Context          QuotaContext `json:"context"`
 	Unit             int32        `json:"unit,omitempty"`
@@ -247,13 +247,13 @@ type GeminiQuotaItem struct {
 	SubtitleText     string       `json:"subtitle_text,omitempty"`
 }
 
-// GeminiQuotaResult는 CheckGeminiQuotaResponse 디코딩 결과다.
+// GeminiQuotaResult holds the decoded CheckGeminiQuotaResponse.
 type GeminiQuotaResult struct {
 	Quotas                  []GeminiQuotaItem `json:"quotas"`
 	BestBardModeForNextTurn string            `json:"best_bard_mode_for_next_turn,omitempty"`
 }
 
-// EncodeCheckGeminiQuotaRequest는 ROBINQuotaCheckGeminiQuotaRequest를 인코딩한다.
+// EncodeCheckGeminiQuotaRequest encodes ROBINQuotaCheckGeminiQuotaRequest.
 //
 //	2: repeated ROBINQuotaContext context
 //	3: int64 check_time_in_millis
@@ -282,7 +282,7 @@ func EncodeCheckGeminiQuotaRequest(metadata []byte, contexts []QuotaContext, che
 	return b.Bytes()
 }
 
-// DecodeCheckGeminiQuotaResponse는 ROBINQuotaCheckGeminiQuotaResponse를 디코딩한다.
+// DecodeCheckGeminiQuotaResponse decodes ROBINQuotaCheckGeminiQuotaResponse.
 //
 //	1: repeated ROBINQuotaQuotaInfo quota_info
 //	2: ROBINResponseMetadata response_metadata

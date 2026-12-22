@@ -8,9 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"syscall"
@@ -65,8 +63,8 @@ type grepMatcher struct {
 	useRegex        bool
 	caseInsensitive bool
 	queryBytes      []byte
-	lowerASCII      []byte // 리터럴 + 대소문자 무시 + ASCII 전용 빠른 경로
-	prefixBytes     []byte // 정규식 리터럴 접두사 선필터링
+	lowerASCII      []byte // fast path for literal + case-insensitive + ASCII-only queries
+	prefixBytes     []byte // literal prefix pre-filtering for regular expressions
 	prefixComplete  bool
 	re              *regexp.Regexp
 }
@@ -93,7 +91,7 @@ func newGrepMatcher(query string, isRegex, caseInsensitive bool) *grepMatcher {
 			}
 			return m
 		}
-		// 잘못된 정규식은 case_insensitive를 유지한 채 리터럴 검색으로 폴백
+		// Fall back to literal search while preserving case_insensitive for invalid regular expressions.
 		m.useRegex = false
 	}
 
@@ -138,7 +136,7 @@ func isASCIIString(s string) bool {
 	return true
 }
 
-// containsFoldASCII는 추가 할당 없이 ASCII 대소문자 무시 부분 문자열 포함 여부를 판별한다.
+// containsFoldASCII reports whether haystack contains needle using ASCII case-insensitive matching without allocations.
 func containsFoldASCII(haystack, lowerNeedle []byte) bool {
 	nLen := len(lowerNeedle)
 	if nLen == 0 {
@@ -176,11 +174,11 @@ func containsFoldASCII(haystack, lowerNeedle []byte) bool {
 }
 
 type grepLimits struct {
-	maxMatches   int
-	maxFiles     int
-	maxBytes     int64
-	timeout      time.Duration
-	disableRG    bool
+	maxMatches int
+	maxFiles   int
+	maxBytes   int64
+	timeout    time.Duration
+	disableRG  bool
 }
 
 func defaultGrepLimits() grepLimits {
@@ -202,9 +200,9 @@ func (e *Executor) toolGrepSearchWithLimits(ctx context.Context, args map[string
 	}
 	query := strArg(args, "query", "Query")
 	if query == "" {
-		return nil, fmt.Errorf("query가 비어 있습니다")
+		return nil, fmt.Errorf("query is empty")
 	}
-	searchPath, err := e.validatePathInWorkspace(strArg(args, "path", "SearchPath"))
+	searchPath, err := e.validatePathInWorkspaceCtx(ctx, strArg(args, "path", "SearchPath"))
 	if err != nil {
 		return nil, err
 	}
@@ -226,7 +224,7 @@ func (e *Executor) toolGrepSearchWithLimits(ctx context.Context, args map[string
 			if rgErr == nil {
 				return buildGrepResult(matches, truncated, timedOut), nil
 			}
-			// 상위 컨텍스트가 이미 취소된 경우 폴백하지 않고 즉시 종료
+			// If the parent context is already canceled, exit immediately without falling back.
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
@@ -282,7 +280,7 @@ func (e *Executor) grepWithRG(
 	for dir := range grepSkipDirs {
 		rgArgs = append(rgArgs, "--glob=!"+dir+"/")
 	}
-	// 홈 디렉터리 전체가 연결된 경우에도 민감 경로를 사전에 제외
+	// Exclude sensitive paths upfront even when the entire home directory is connected.
 	rgArgs = append(rgArgs, "--glob=!.ssh/", "--glob=!.gnupg/", "--glob=!.aws/")
 
 	if caseInsensitive {
@@ -357,213 +355,11 @@ func (e *Executor) grepWithRG(
 	}
 	if waitErr != nil {
 		var exitErr *exec.ExitError
-		// rg 종료 코드 1은 "매치 없음" (정상)
+		// rg exit code 1 means "no matches" (normal).
 		if errors.As(waitErr, &exitErr) && exitErr.ExitCode() == 1 {
 			return matches, false, false, nil
 		}
 		return nil, false, false, waitErr
 	}
 	return matches, false, false, nil
-}
-
-func (e *Executor) grepWithGo(
-	parentCtx, searchCtx context.Context,
-	searchPath string,
-	matcher *grepMatcher,
-	limits grepLimits,
-) ([]map[string]any, bool, bool, error) {
-	var matches []map[string]any
-	truncated := false
-	timedOut := false
-	filesScanned := 0
-	var bytesScanned int64
-
-	probeBuf := make([]byte, grepBinaryProbeBytes)
-	stopErr := errors.New("grep-stop")
-
-	walkErr := filepath.WalkDir(searchPath, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if searchCtx.Err() != nil {
-			if parentCtx.Err() != nil {
-				return parentCtx.Err()
-			}
-			truncated = true
-			timedOut = true
-			return stopErr
-		}
-		if d.Type()&os.ModeSymlink != 0 {
-			return nil
-		}
-		if d.IsDir() {
-			if path != searchPath {
-				if _, skip := grepSkipDirs[d.Name()]; skip {
-					return filepath.SkipDir
-				}
-				if isSensitivePath(path, path) {
-					return filepath.SkipDir
-				}
-			}
-			return nil
-		}
-		if isSensitivePath(path, path) {
-			return nil
-		}
-		if _, skipExt := grepSkipExts[strings.ToLower(filepath.Ext(d.Name()))]; skipExt {
-			return nil
-		}
-		if limits.maxFiles > 0 && filesScanned >= limits.maxFiles {
-			truncated = true
-			return stopErr
-		}
-		if limits.maxBytes > 0 && bytesScanned >= limits.maxBytes {
-			truncated = true
-			return stopErr
-		}
-
-		info, err := d.Info()
-		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxReadFileBytes {
-			return nil
-		}
-
-		filesScanned++
-		hitLimit, hitTimeout, scanErr := scanFileForGrep(
-			parentCtx, searchCtx, path, matcher, probeBuf,
-			limits, &bytesScanned, &matches,
-		)
-		if scanErr != nil {
-			return scanErr
-		}
-		if hitTimeout {
-			truncated = true
-			timedOut = true
-			return stopErr
-		}
-		if hitLimit {
-			truncated = true
-			return stopErr
-		}
-		return nil
-	})
-
-	if walkErr != nil && !errors.Is(walkErr, stopErr) {
-		if parentCtx.Err() != nil {
-			return nil, false, false, parentCtx.Err()
-		}
-		return nil, false, false, walkErr
-	}
-	return matches, truncated, timedOut, nil
-}
-
-type countingReader struct {
-	r     io.Reader
-	total *int64
-}
-
-func (c *countingReader) Read(p []byte) (int, error) {
-	n, err := c.r.Read(p)
-	*c.total += int64(n)
-	return n, err
-}
-
-func scanFileForGrep(
-	parentCtx, searchCtx context.Context,
-	path string,
-	matcher *grepMatcher,
-	probeBuf []byte,
-	limits grepLimits,
-	bytesScanned *int64,
-	matches *[]map[string]any,
-) (hitLimit bool, hitTimeout bool, err error) {
-	f, openErr := os.Open(path)
-	if openErr != nil {
-		return false, false, nil
-	}
-	defer f.Close()
-
-	// 1) 앞부분(최대 8KB)만 먼저 읽어 NUL 바이트가 있으면 바이너리로 즉시 건너뜀
-	n, probeErr := io.ReadFull(f, probeBuf)
-	if probeErr != nil && !errors.Is(probeErr, io.EOF) && !errors.Is(probeErr, io.ErrUnexpectedEOF) {
-		return false, false, nil
-	}
-	*bytesScanned += int64(n)
-	if n == 0 || bytes.IndexByte(probeBuf[:n], 0) != -1 {
-		return false, false, nil
-	}
-
-	var src io.Reader
-	if errors.Is(probeErr, io.EOF) || errors.Is(probeErr, io.ErrUnexpectedEOF) {
-		src = bytes.NewReader(probeBuf[:n])
-	} else {
-		rem := int64(maxReadFileBytes) - int64(n)
-		if limits.maxBytes > 0 {
-			budgetRem := limits.maxBytes - *bytesScanned
-			if budgetRem <= 0 {
-				return true, false, nil
-			}
-			if budgetRem < rem {
-				rem = budgetRem
-			}
-		}
-		src = io.MultiReader(
-			bytes.NewReader(probeBuf[:n]),
-			&countingReader{r: io.LimitReader(f, rem), total: bytesScanned},
-		)
-	}
-
-	reader := bufio.NewReaderSize(src, 32*1024)
-	lineNo := 0
-	for {
-		if lineNo&0x3ff == 0 && searchCtx.Err() != nil {
-			if parentCtx.Err() != nil {
-				return false, false, parentCtx.Err()
-			}
-			return true, true, nil
-		}
-
-		line, readErr := readLineNoLimit(reader)
-		if len(line) > 0 {
-			lineNo++
-			// 본문 중간에 NUL 바이트가 나오면 바이너리 파일로 간주하고 중단
-			if bytes.IndexByte(line, 0) != -1 {
-				return false, false, nil
-			}
-			trimmed := bytes.TrimRight(line, "\r\n")
-			if matcher.matchLine(trimmed) {
-				*matches = append(*matches, map[string]any{
-					"path":         path,
-					"line_number":  lineNo,
-					"line_content": truncateStr(string(trimmed), grepLineTruncateBytes),
-				})
-				if len(*matches) >= limits.maxMatches {
-					return true, false, nil
-				}
-			}
-			if limits.maxBytes > 0 && *bytesScanned >= limits.maxBytes {
-				return true, false, nil
-			}
-		}
-		if readErr != nil {
-			if errors.Is(readErr, io.EOF) {
-				return false, false, nil
-			}
-			return false, false, nil
-		}
-	}
-}
-
-// readLineNoLimit는 긴 줄에서도 bufio.Scanner의 토큰 제한 오류 없이 한 줄을 읽는다.
-func readLineNoLimit(r *bufio.Reader) ([]byte, error) {
-	line, err := r.ReadSlice('\n')
-	if !errors.Is(err, bufio.ErrBufferFull) {
-		return line, err
-	}
-	var full []byte
-	full = append(full, line...)
-	for errors.Is(err, bufio.ErrBufferFull) {
-		line, err = r.ReadSlice('\n')
-		full = append(full, line...)
-	}
-	return full, err
 }

@@ -1,22 +1,19 @@
 package robin
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/sam/gemini-remote-linux/internal/computeruse"
+	"github.com/sam/gemini-remote-linux/internal/proto"
 	"io"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/sam/gemini-remote-linux/internal/proto"
 )
 
 const (
@@ -26,12 +23,13 @@ const (
 	PathListBots              = "/assistant.mobile.robin.RobinService/ListBots"
 	PathSearchConversations   = "/assistant.mobile.robin.RobinService/SearchConversationHistory"
 	PathProcessQuery          = "/assistant.mobile.robin.RobinService/ProcessQuery"
+	PathProcessFile           = "/assistant.mobile.robin.RobinService/ProcessFile"
 	PathAbortGeneration       = "/assistant.mobile.robin.RobinService/AbortGeneration"
 	PathDeleteConversation    = "/assistant.mobile.robin.RobinService/DeleteConversation"
 	PathUpdateConversation    = "/assistant.mobile.robin.RobinService/UpdateConversation"
 )
 
-// UserProfile은 로그인된 Google 계정의 프로필 및 Gemini 구독 티어 정보다.
+// UserProfile holds the signed-in Google account profile and Gemini subscription tier.
 type UserProfile struct {
 	Name       string `json:"name"`
 	GivenName  string `json:"given_name,omitempty"`
@@ -46,7 +44,7 @@ func (c *Client) buildChatMetadata() []byte {
 	return proto.EncodeChatRequestMetadata(c.locale(), c.timeZone(), strings.ToUpper(c.cfg.DeviceID))
 }
 
-// GetUserStatus는 현재 계정의 사용 가능한 Gemini 모델 목록과 피커 구성을 조회한다(5분 TTL 캐시 및 동시 호출 병합).
+// GetUserStatus retrieves available Gemini models and picker configuration for the current account (5-min TTL cache with in-flight coalescing).
 func (c *Client) GetUserStatus(ctx context.Context) (*proto.UserStatusResult, error) {
 	return c.userStatusCache.GetOrDo(ctx, 5*time.Minute, func(ctx context.Context) (*proto.UserStatusResult, error) {
 		reqBytes := proto.EncodeGetUserStatusRequest(c.buildChatMetadata())
@@ -54,11 +52,44 @@ func (c *Client) GetUserStatus(ctx context.Context) (*proto.UserStatusResult, er
 		if err != nil {
 			return nil, err
 		}
-		return proto.DecodeGetUserStatusResponse(respBytes)
+		res, err := proto.DecodeGetUserStatusResponse(respBytes)
+		if err == nil && c.executor != nil {
+			if open, known := res.ComputerUseGate(); open {
+				c.executor.ComputerUse().SetEligibility(computeruse.EligibilityYes)
+			} else if known {
+				c.setClosedComputerUse()
+			}
+		}
+		return res, err
 	})
 }
 
-// GetUserProfile은 OAuth userinfo와 GetUserStatus를 결합해 프로필 이름·이메일·아바타 URL·구독 티어를 반환한다(60초 TTL 캐시 및 동시 호출 병합).
+// setClosedComputerUse records why Computer Use is unavailable for this account.
+// Google rolls out features by locale (English-only as of 2026-12), so non-English locales
+// check en-US in the background without spoofing locale settings.
+func (c *Client) setClosedComputerUse() {
+	guard := c.executor.ComputerUse()
+	if strings.HasPrefix(strings.ToLower(c.locale()), "en") {
+		guard.SetEligibility(computeruse.EligibilityNo)
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		meta := proto.EncodeChatRequestMetadata("en-US", c.timeZone(), strings.ToUpper(c.cfg.DeviceID))
+		reason := computeruse.EligibilityNo
+		if resp, err := c.invokeUnary(ctx, PathGetUserStatus, proto.EncodeGetUserStatusRequest(meta)); err == nil {
+			if res, err := proto.DecodeGetUserStatusResponse(resp); err == nil {
+				if open, _ := res.ComputerUseGate(); open {
+					reason = computeruse.EligibilityLanguage
+				}
+			}
+		}
+		guard.SetEligibility(reason)
+	}()
+}
+
+// GetUserProfile combines OAuth userinfo and GetUserStatus to return display name, email, avatar URL, and subscription tier (60s TTL cache with in-flight coalescing).
 func (c *Client) GetUserProfile(ctx context.Context) (*UserProfile, error) {
 	return c.userProfileCache.GetOrDo(ctx, 60*time.Second, func(ctx context.Context) (*UserProfile, error) {
 		token, err := c.authMgr.AccessToken(ctx)
@@ -94,7 +125,13 @@ func (c *Client) GetUserProfile(ctx context.Context) (*UserProfile, error) {
 				return
 			}
 			defer resp.Body.Close()
-			body, _ := io.ReadAll(resp.Body)
+			body, rerr := readLimitedBody(resp.Body, maxHTTPResponseBodyBytes)
+			if rerr != nil {
+				mu.Lock()
+				firstErr = fmt.Errorf("userinfo read failed: %w", rerr)
+				mu.Unlock()
+				return
+			}
 			if resp.StatusCode != http.StatusOK {
 				mu.Lock()
 				firstErr = fmt.Errorf("userinfo HTTP %d", resp.StatusCode)
@@ -134,14 +171,14 @@ func (c *Client) GetUserProfile(ctx context.Context) (*UserProfile, error) {
 	})
 }
 
-// FetchAvatarBytes는 허용된 Google 이미지 호스트에서 프로필 사진 바이트와 Content-Type을 안전하게 다운로드한다.
+// FetchAvatarBytes safely downloads profile avatar bytes and Content-Type from allowed Google image hosts.
 func (c *Client) FetchAvatarBytes(ctx context.Context, pictureURL string) ([]byte, string, error) {
 	parsed, err := url.Parse(strings.TrimSpace(pictureURL))
 	if err != nil || parsed.Scheme != "https" {
-		return nil, "", fmt.Errorf("허용되지 않는 아바타 URL입니다")
+		return nil, "", fmt.Errorf("disallowed avatar URL")
 	}
 	if !isAllowedGoogleImageHost(parsed.Hostname()) {
-		return nil, "", fmt.Errorf("허용되지 않는 아바타 호스트입니다: %s", parsed.Hostname())
+		return nil, "", fmt.Errorf("disallowed avatar host: %s", parsed.Hostname())
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
 	if err != nil {
@@ -153,7 +190,7 @@ func (c *Client) FetchAvatarBytes(ctx context.Context, pictureURL string) ([]byt
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, "", fmt.Errorf("아바타 다운로드 HTTP %d", resp.StatusCode)
+		return nil, "", fmt.Errorf("avatar download failed (HTTP %d)", resp.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
@@ -166,7 +203,7 @@ func (c *Client) FetchAvatarBytes(ctx context.Context, pictureURL string) ([]byt
 	return data, ct, nil
 }
 
-// ListConversations는 현재 계정의 대화방 목록을 조회한다.
+// ListConversations retrieves the conversation list for the current account.
 func (c *Client) ListConversations(ctx context.Context, pageSize int32, pageToken string) (*proto.ListConversationsResult, error) {
 	reqBytes := proto.EncodeListConversationsRequest(c.buildChatMetadata(), pageSize, pageToken)
 	respBytes, err := c.invokeUnary(ctx, PathListConversations, reqBytes)
@@ -176,7 +213,7 @@ func (c *Client) ListConversations(ctx context.Context, pageSize int32, pageToke
 	return proto.DecodeListConversationsResponse(respBytes)
 }
 
-// ListConversationsWithFilter는 지정한 필터로 대화방 목록을 조회한다.
+// ListConversationsWithFilter retrieves the conversation list using the specified filter.
 func (c *Client) ListConversationsWithFilter(ctx context.Context, pageSize int32, pageToken string, filter proto.ListConversationsFilter) (*proto.ListConversationsResult, error) {
 	reqBytes := proto.EncodeListConversationsRequestWithFilter(c.buildChatMetadata(), pageSize, pageToken, filter)
 	respBytes, err := c.invokeUnary(ctx, PathListConversations, reqBytes)
@@ -186,7 +223,7 @@ func (c *Client) ListConversationsWithFilter(ctx context.Context, pageSize int32
 	return proto.DecodeListConversationsResponse(respBytes)
 }
 
-// ListAllConversations는 고정 대화·일반 대화·에이전트(태스크) 대화를 병렬로 조회해 원본 앱과 동일한 순서로 병합한다.
+// ListAllConversations fetches pinned, regular, and agent (task) conversations in parallel and merges them in the same order as the original app.
 func (c *Client) ListAllConversations(ctx context.Context, pageSize int32) (*proto.ListConversationsResult, error) {
 	if pageSize <= 0 {
 		pageSize = 50
@@ -240,6 +277,15 @@ func (c *Client) ListAllConversations(ctx context.Context, pageSize int32) (*pro
 				}
 				existing.Pinned = existing.Pinned || item.Pinned
 				existing.IsAgentChat = existing.IsAgentChat || item.IsAgentChat
+				if item.AgentChatStatus != 0 && existing.AgentChatStatus == 0 {
+					existing.AgentChatStatus = item.AgentChatStatus
+				}
+				if item.ConversationState != 0 && existing.ConversationState == 0 {
+					existing.ConversationState = item.ConversationState
+				}
+				if item.ConversationType != 0 && existing.ConversationType == 0 {
+					existing.ConversationType = item.ConversationType
+				}
 				existing.HasUnread = existing.HasUnread || item.HasUnread
 				existing.InProgress = existing.InProgress || item.InProgress
 				if item.TimestampUnix > existing.TimestampUnix {
@@ -250,6 +296,9 @@ func (c *Client) ListAllConversations(ctx context.Context, pageSize int32) (*pro
 				}
 				if item.ProjectID != "" && existing.ProjectID == "" {
 					existing.ProjectID = item.ProjectID
+				}
+				if item.ParentConversationID != "" && existing.ParentConversationID == "" {
+					existing.ParentConversationID = item.ParentConversationID
 				}
 				byID[item.ConversationID] = existing
 			} else {
@@ -283,7 +332,7 @@ func (c *Client) ListAllConversations(ctx context.Context, pageSize int32) (*pro
 	}, nil
 }
 
-// ListBots는 현재 계정의 Gem(커스텀/프리셋 봇) 목록을 조회한다.
+// ListBots retrieves the Gem (custom/preset bot) list for the current account.
 func (c *Client) ListBots(ctx context.Context) ([]proto.BotSummary, error) {
 	reqBytes := proto.EncodeListBotsRequest(c.buildChatMetadata())
 	respBytes, err := c.invokeUnary(ctx, PathListBots, reqBytes)
@@ -293,7 +342,7 @@ func (c *Client) ListBots(ctx context.Context) ([]proto.BotSummary, error) {
 	return proto.DecodeListBotsResponse(respBytes)
 }
 
-// SearchConversations는 서버 측 대화 이력 전문 검색을 수행한다.
+// SearchConversations performs a server-side full-text search over conversation history.
 func (c *Client) SearchConversations(ctx context.Context, query string, pageSize int32) ([]proto.SearchConversationHit, error) {
 	reqBytes := proto.EncodeSearchConversationsRequest(c.buildChatMetadata(), query, pageSize)
 	respBytes, err := c.invokeUnary(ctx, PathSearchConversations, reqBytes)
@@ -303,7 +352,7 @@ func (c *Client) SearchConversations(ctx context.Context, query string, pageSize
 	return proto.DecodeSearchConversationsResponse(respBytes)
 }
 
-// ListConversationTurns는 특정 대화방의 질문-응답 턴 이력을 조회한다.
+// ListConversationTurns retrieves the request-response turn history for a conversation.
 func (c *Client) ListConversationTurns(ctx context.Context, conversationID string, pageSize int32, pageToken string) (*proto.ListConversationTurnsResult, error) {
 	reqBytes := proto.EncodeListConversationTurnsRequest(c.buildChatMetadata(), conversationID, pageSize, pageToken)
 	respBytes, err := c.invokeUnary(ctx, PathListConversationTurns, reqBytes)
@@ -313,35 +362,35 @@ func (c *Client) ListConversationTurns(ctx context.Context, conversationID strin
 	return proto.DecodeListConversationTurnsResponse(respBytes)
 }
 
-// DeleteConversation은 지정한 대화방을 삭제한다.
+// DeleteConversation deletes the specified conversation.
 func (c *Client) DeleteConversation(ctx context.Context, conversationID string) error {
 	reqBytes := proto.EncodeDeleteConversationRequest(c.buildChatMetadata(), conversationID)
 	_, err := c.invokeUnary(ctx, PathDeleteConversation, reqBytes)
 	return err
 }
 
-// RenameConversation은 대화방 제목을 변경한다.
+// RenameConversation renames a conversation.
 func (c *Client) RenameConversation(ctx context.Context, conversationID, title string) error {
 	reqBytes := proto.EncodeUpdateConversationTitleRequest(c.buildChatMetadata(), conversationID, title)
 	_, err := c.invokeUnary(ctx, PathUpdateConversation, reqBytes)
 	return err
 }
 
-// PinConversation은 대화방 상단 고정 여부를 변경한다.
+// PinConversation updates whether a conversation is pinned.
 func (c *Client) PinConversation(ctx context.Context, conversationID string, pinned bool) error {
 	reqBytes := proto.EncodeUpdateConversationPinnedRequest(c.buildChatMetadata(), conversationID, pinned)
 	_, err := c.invokeUnary(ctx, PathUpdateConversation, reqBytes)
 	return err
 }
 
-// AbortGeneration은 진행 중인 응답 생성을 중단한다.
+// AbortGeneration aborts an in-progress response generation.
 func (c *Client) AbortGeneration(ctx context.Context, conversationID, requestID string) error {
 	reqBytes := proto.EncodeAbortGenerationRequest(c.buildChatMetadata(), conversationID, requestID)
 	_, err := c.invokeUnary(ctx, PathAbortGeneration, reqBytes)
 	return err
 }
 
-// IsStreamEOFError는 취소·타임아웃이 아닌 네트워크/HTTP2 조기 EOF·스트림 단절 오류인지 판별한다.
+// IsStreamEOFError reports whether err is a network/HTTP2 premature EOF or stream disconnect error rather than cancellation or timeout.
 func IsStreamEOFError(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
@@ -357,361 +406,4 @@ func IsStreamEOFError(err error) bool {
 		strings.Contains(low, "response body closed") ||
 		strings.Contains(low, "connection reset") ||
 		strings.Contains(low, "broken pipe")
-}
-
-// StreamQuery는 ProcessQuery gRPC 스트림으로 질문을 전송하고 실시간 청크를 콜백으로 전달한다.
-func (c *Client) StreamQuery(ctx context.Context, params proto.ChatQueryParams, onChunk func(proto.ChatStreamChunk) error) (*proto.ChatStreamChunk, error) {
-	if strings.TrimSpace(params.Text) == "" && len(params.FilePaths) == 0 && len(params.Attachments) == 0 {
-		return nil, fmt.Errorf("질문 내용이 비어 있습니다")
-	}
-	if params.Locale == "" {
-		params.Locale = c.locale()
-	}
-
-	token, err := c.authMgr.AccessToken(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	if len(params.FilePaths) > 0 {
-		uploader := c.getUploader()
-		const maxAttachSize = 20 << 20 // 20MB
-		validPaths := make([]string, 0, len(params.FilePaths))
-		for _, fp := range params.FilePaths {
-			fp = strings.TrimSpace(fp)
-			if fp == "" {
-				continue
-			}
-			info, statErr := os.Stat(fp)
-			if statErr != nil {
-				return nil, fmt.Errorf("첨부 파일 확인 실패 (%s): %w", fp, statErr)
-			}
-			if info.IsDir() {
-				return nil, fmt.Errorf("디렉터리는 첨부할 수 없습니다: %s", fp)
-			}
-			if info.Size() > maxAttachSize {
-				return nil, fmt.Errorf("첨부 파일이 20MB를 초과합니다: %s", filepath.Base(fp))
-			}
-			validPaths = append(validPaths, fp)
-		}
-		if len(validPaths) > 0 {
-			uploaded := make([]proto.ChatAttachment, len(validPaths))
-			upCtx, cancelUp := context.WithCancel(ctx)
-			defer cancelUp()
-
-			sem := make(chan struct{}, 4)
-			var wg sync.WaitGroup
-			var errMu sync.Mutex
-			var firstUpErr error
-
-			for idx, fp := range validPaths {
-				wg.Add(1)
-				go func(i int, path string) {
-					defer wg.Done()
-					select {
-					case sem <- struct{}{}:
-						defer func() { <-sem }()
-					case <-upCtx.Done():
-						return
-					}
-					data, readErr := os.ReadFile(path)
-					if readErr != nil {
-						errMu.Lock()
-						if firstUpErr == nil {
-							firstUpErr = fmt.Errorf("첨부 파일 읽기 실패 (%s): %w", path, readErr)
-							cancelUp()
-						}
-						errMu.Unlock()
-						return
-					}
-					blob, upErr := uploader.Upload(upCtx, token, filepath.Base(path), "", data, 1)
-					if upErr != nil {
-						errMu.Lock()
-						if firstUpErr == nil {
-							firstUpErr = fmt.Errorf("첨부 파일 업로드 실패 (%s): %w", filepath.Base(path), upErr)
-							cancelUp()
-						}
-						errMu.Unlock()
-						return
-					}
-					uploaded[i] = proto.ChatAttachment{
-						BlobID:     blob.BlobID,
-						FileType:   blob.FileType,
-						MimeType:   blob.MimeType,
-						FileSource: blob.FileSource,
-						Name:       blob.Name,
-					}
-				}(idx, fp)
-			}
-			wg.Wait()
-			if firstUpErr != nil {
-				return nil, firstUpErr
-			}
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			params.Attachments = append(params.Attachments, uploaded...)
-		}
-	}
-
-	if params.AgentTask && strings.TrimSpace(params.TargetDeviceID) != "" {
-		if (!params.TargetIsLocalSession && params.TargetDeliveryToken == "" && len(params.TargetDesktopInfoRaw) == 0) ||
-			(params.TargetIsLocalSession && len(params.TargetDesktopInfoRaw) == 0) {
-			if devs, derr := c.ListDevices(ctx); derr == nil {
-				wantID := strings.TrimSpace(params.TargetDeviceID)
-				for _, dev := range devs {
-					if strings.EqualFold(dev.DeviceID, wantID) {
-						if params.TargetDeviceName == "" {
-							params.TargetDeviceName = dev.DeviceName
-						}
-						if !params.TargetIsLocalSession {
-							params.TargetDeliveryToken = dev.DeliveryToken
-						}
-						params.TargetDesktopInfoRaw = dev.RawDesktopInfo
-						break
-					}
-				}
-			}
-		}
-		if params.TargetDeviceName == "" && strings.EqualFold(strings.TrimSpace(params.TargetDeviceID), c.cfg.DeviceID) {
-			params.TargetDeviceName = c.cfg.DeviceName
-		}
-	}
-
-	f1, f2, f3 := proto.EncodeProcessQueryFrames(c.buildChatMetadata(), params)
-	var rawBody bytes.Buffer
-	rawBody.Write(FrameGRPC(f1))
-	rawBody.Write(FrameGRPC(f2))
-	rawBody.Write(FrameGRPC(f3))
-	reqPayload := rawBody.Bytes()
-
-	grpcURL := "https://" + DefaultHost + PathProcessQuery
-	doStream := func(tok string) (*http.Response, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, grpcURL, bytes.NewReader(reqPayload))
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Content-Type", "application/grpc")
-		req.Header.Set("TE", "trailers")
-		req.Header.Set("Authorization", "Bearer "+tok)
-		req.Header.Set("X-Ios-Bundle-Identifier", BundleID)
-		req.Header.Set("Accept-Language", c.locale())
-		req.Header.Set("User-Agent", "grpc-c++/1.62.0 grpc-objc/1.62.0")
-		return c.h2Client.Do(req)
-	}
-
-	final := &proto.ChatStreamChunk{
-		Type:           "done",
-		ConversationID: params.ConversationID,
-	}
-	var prevText, prevThoughts string
-
-	runOnce := func() (receivedAny bool, runErr error) {
-		resp, err := doStream(token)
-		if err != nil {
-			return false, fmt.Errorf("ProcessQuery 스트림 연결 실패: %w", err)
-		}
-		if resp.StatusCode == http.StatusUnauthorized {
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-			resp.Body.Close()
-			if refreshed, rerr := c.authMgr.ForceRefresh(ctx); rerr == nil && refreshed != "" {
-				token = refreshed
-				resp, err = doStream(refreshed)
-				if err != nil {
-					return false, fmt.Errorf("ProcessQuery 재연결 실패: %w", err)
-				}
-			} else {
-				return false, fmt.Errorf("ProcessQuery 인증 실패 (HTTP 401)")
-			}
-		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode != http.StatusOK {
-			raw, _ := io.ReadAll(resp.Body)
-			return false, fmt.Errorf("ProcessQuery HTTP %d: %s", resp.StatusCode, string(raw))
-		}
-
-		for {
-			frameBytes, err := ReadGRPCFrame(resp.Body)
-			if err == io.EOF {
-				grpcStatus := resp.Trailer.Get("Grpc-Status")
-				if grpcStatus == "" {
-					grpcStatus = resp.Header.Get("Grpc-Status")
-				}
-				grpcMsg := resp.Trailer.Get("Grpc-Message")
-				if grpcMsg == "" {
-					grpcMsg = resp.Header.Get("Grpc-Message")
-				}
-				if grpcStatus != "" && grpcStatus != "0" {
-					return receivedAny, newGRPCStatusError(c.grpcErrorPrefix("ProcessQuery "), grpcStatus, grpcMsg)
-				}
-				if !receivedAny && grpcStatus == "" {
-					return false, fmt.Errorf("ProcessQuery 응답 프레임 없이 스트림 조기 종료: %w", io.ErrUnexpectedEOF)
-				}
-				final.TreeCompleted = true
-				return receivedAny, nil
-			}
-			if err != nil {
-				return receivedAny, fmt.Errorf("ProcessQuery 프레임 수신 오류: %w", err)
-			}
-			receivedAny = true
-
-			chunks, derr := proto.DecodeProcessQueryResponseFrame(frameBytes)
-			if derr != nil {
-				continue
-			}
-			for _, ch := range chunks {
-				if ch.ConversationID != "" {
-					final.ConversationID = ch.ConversationID
-				} else if final.ConversationID != "" {
-					ch.ConversationID = final.ConversationID
-				}
-				if ch.RequestID != "" {
-					final.RequestID = ch.RequestID
-				} else if final.RequestID != "" {
-					ch.RequestID = final.RequestID
-				}
-				if ch.ResponseID != "" {
-					final.ResponseID = ch.ResponseID
-				} else if final.ResponseID != "" {
-					ch.ResponseID = final.ResponseID
-				}
-				if ch.Title != "" {
-					final.Title = ch.Title
-				}
-				if ch.ModelAttribution != "" {
-					final.ModelAttribution = ch.ModelAttribution
-				}
-				if ch.ModelDisplayName != "" {
-					final.ModelDisplayName = ch.ModelDisplayName
-				}
-				if ch.MemorySaved {
-					final.MemorySaved = true
-				}
-				if len(ch.SegmentBreaks) > 0 {
-					final.SegmentBreaks = ch.SegmentBreaks
-				}
-				if len(ch.CollapsedBrowsers) > 0 {
-					final.CollapsedBrowsers = ch.CollapsedBrowsers
-				}
-				if ch.BardModeID != "" {
-					final.BardModeID = ch.BardModeID
-				}
-				if ch.TargetDeviceName != "" {
-					final.TargetDeviceName = ch.TargetDeviceName
-				}
-				if ch.StatusText != "" {
-					final.StatusText = ch.StatusText
-				}
-				if len(ch.ToolActivities) > 0 {
-					final.ToolActivities = mergeToolActivities(final.ToolActivities, ch.ToolActivities)
-				}
-				if len(ch.Artifacts) > 0 {
-					final.Artifacts = mergeTurnArtifacts(final.Artifacts, ch.Artifacts)
-				}
-				if ch.FollowUp != nil {
-					final.FollowUp = ch.FollowUp
-				}
-				if ch.Elicitations != nil {
-					final.Elicitations = ch.Elicitations
-				}
-
-				if ch.Type == "data" {
-					if ch.Text != "" {
-						if strings.HasPrefix(ch.Text, prevText) {
-							ch.Delta = ch.Text[len(prevText):]
-						} else if ch.Text != prevText {
-							ch.Delta = ch.Text
-						}
-						prevText = ch.Text
-						final.Text = ch.Text
-					}
-					if ch.Thoughts != "" {
-						if strings.HasPrefix(ch.Thoughts, prevThoughts) {
-							ch.ThoughtsDelta = ch.Thoughts[len(prevThoughts):]
-						} else if ch.Thoughts != prevThoughts {
-							ch.ThoughtsDelta = ch.Thoughts
-						}
-						prevThoughts = ch.Thoughts
-						final.Thoughts = ch.Thoughts
-					}
-					if ch.TreeCompleted {
-						final.TreeCompleted = true
-					}
-				}
-
-				if onChunk != nil && (ch.Type == "data" || ch.Type == "identifiers" || ch.Type == "end_of_data") {
-					if cbErr := onChunk(ch); cbErr != nil {
-						return receivedAny, cbErr
-					}
-				}
-			}
-		}
-	}
-
-	// 첫 gRPC 프레임 수신 전에 HTTP/2 유휴 커넥션 끊김 등으로 조기 EOF가 발생한 경우에만
-	// 중복 턴 생성 위험이 없으므로 1회 안전 재시도한다.
-	for attempt := 0; attempt < 2; attempt++ {
-		receivedAny, runErr := runOnce()
-		if runErr == nil {
-			return final, nil
-		}
-		if attempt == 0 && !receivedAny && ctx.Err() == nil && IsStreamEOFError(runErr) {
-			fmt.Printf("[robin] ProcessQuery 첫 프레임 수신 전 스트림 조기 종료 (%v) -> 1회 재시도\n", runErr)
-			select {
-			case <-time.After(250 * time.Millisecond):
-				continue
-			case <-ctx.Done():
-				return final, ctx.Err()
-			}
-		}
-		return final, runErr
-	}
-	return final, nil
-}
-
-func mergeToolActivities(dst, incoming []proto.RemoteToolActivity) []proto.RemoteToolActivity {
-	for _, item := range incoming {
-		updated := false
-		for i := range dst {
-			if (item.ID != "" && dst[i].ID == item.ID) || (item.ID == "" && dst[i].Name == item.Name && dst[i].Action == item.Action) {
-				if item.Namespace == "" {
-					item.Namespace = dst[i].Namespace
-				}
-				if item.ToolName == "" {
-					item.ToolName = dst[i].ToolName
-				}
-				if dst[i].PolicyBlocked {
-					item.PolicyBlocked = true
-				}
-				dst[i] = item
-				updated = true
-				break
-			}
-		}
-		if !updated {
-			dst = append(dst, item)
-		}
-	}
-	return dst
-}
-
-func mergeTurnArtifacts(dst, incoming []proto.TurnArtifact) []proto.TurnArtifact {
-	for _, item := range incoming {
-		updated := false
-		for i := range dst {
-			if (item.ID != "" && dst[i].ID == item.ID) || (item.ID == "" && item.Title != "" && dst[i].Title == item.Title) {
-				if item.Content == "" {
-					item.Content = dst[i].Content
-				}
-				dst[i] = item
-				updated = true
-				break
-			}
-		}
-		if !updated {
-			dst = append(dst, item)
-		}
-	}
-	return dst
 }

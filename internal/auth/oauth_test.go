@@ -48,13 +48,13 @@ func TestExtractCredentialsFromApp(t *testing.T) {
 
 	gotID, gotSecret, err := ExtractCredentialsFromApp(filepath.Join(tmpDir, "Gemini.app"))
 	if err != nil {
-		t.Fatalf("ExtractCredentialsFromApp 실패: %v", err)
+		t.Fatalf("ExtractCredentialsFromApp failed: %v", err)
 	}
 	if gotID != wantID {
-		t.Fatalf("ClientID 불일치: got=%q, want=%q", gotID, wantID)
+		t.Fatalf("ClientID mismatch: got=%q, want=%q", gotID, wantID)
 	}
 	if gotSecret != wantSecret {
-		t.Fatalf("ClientSecret 불일치: got=%q, want=%q", gotSecret, wantSecret)
+		t.Fatalf("ClientSecret mismatch: got=%q, want=%q", gotSecret, wantSecret)
 	}
 }
 
@@ -106,28 +106,28 @@ func TestRefreshSingleflightFirstCallerCancelIsolation(t *testing.T) {
 		errCh2 <- err
 	}()
 
-	// 첫 호출자가 취소해도 즉시 ctx.Err()로 반환되고, 백그라운드 갱신과 두 번째 대기자는 정상 완료되어야 한다.
+	// Even if the first caller cancels, it must return ctx.Err() immediately while the background refresh and second waiter succeed.
 	time.Sleep(15 * time.Millisecond)
 	cancel1()
 
 	select {
 	case err := <-errCh1:
 		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("첫 호출자는 context.Canceled를 반환해야 함: %v", err)
+			t.Fatalf("first caller must return context.Canceled: %v", err)
 		}
 	case <-time.After(500 * time.Millisecond):
-		t.Fatal("첫 호출자가 ctx 취소 후 즉시 반환되지 않았습니다")
+		t.Fatal("first caller did not return immediately after ctx cancellation")
 	}
 
 	close(release)
 	if err := <-errCh2; err != nil {
-		t.Fatalf("두 번째 대기자는 정상 갱신되어야 함: %v", err)
+		t.Fatalf("second waiter must receive refreshed token: %v", err)
 	}
 	if tok := <-tokCh2; tok != "ya29.fresh-token" {
-		t.Fatalf("두 번째 대기자 토큰 불일치: %q", tok)
+		t.Fatalf("second waiter token mismatch: %q", tok)
 	}
 	if got := httpCalls.Load(); got != 1 {
-		t.Fatalf("singleflight HTTP 호출 횟수가 1회여야 함: %d", got)
+		t.Fatalf("expected 1 singleflight HTTP call, got %d", got)
 	}
 }
 
@@ -151,10 +151,10 @@ func TestDoRefreshAndExchangeRejectEmptyAccessToken(t *testing.T) {
 	}
 
 	if _, err := m.doRefreshHTTP(context.Background(), "1//refresh"); err == nil {
-		t.Fatal("doRefreshHTTP가 빈 access_token 응답을 거부하지 않았습니다")
+		t.Fatal("doRefreshHTTP did not reject empty access_token response")
 	}
 	if err := m.exchangeCode(context.Background(), "code", "verifier", "http://127.0.0.1:9999"); err == nil {
-		t.Fatal("exchangeCode가 빈 access_token 응답을 거부하지 않았습니다")
+		t.Fatal("exchangeCode did not reject empty access_token response")
 	}
 }
 
@@ -176,10 +176,79 @@ func TestImportTokenRefreshViaSingleflight(t *testing.T) {
 	}
 
 	if err := m.ImportToken(context.Background(), "1//my-refresh-token"); err != nil {
-		t.Fatalf("ImportToken(refresh) 실패: %v", err)
+		t.Fatalf("ImportToken(refresh) failed: %v", err)
 	}
 	tok, err := m.AccessToken(context.Background())
 	if err != nil || tok != "ya29.imported" {
-		t.Fatalf("ImportToken 이후 AccessToken 불일치: tok=%q err=%v", tok, err)
+		t.Fatalf("AccessToken mismatch after ImportToken: tok=%q err=%v", tok, err)
 	}
 }
+
+func TestHotReloadTokenFromDisk(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+
+	cfgDir := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "gemini-remote")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tokPath := filepath.Join(cfgDir, "token.json")
+	future := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+
+	// 1. Initial stale token without refresh_token
+	if err := os.WriteFile(tokPath, []byte(`{"access_token":"ya29.stale","expiry":"`+future+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager()
+	if err := m.LoadFromDisk(); err != nil {
+		t.Fatalf("LoadFromDisk failed: %v", err)
+	}
+
+	// 2. External `gemini-remote login` writes a fresher token with newer mtime
+	newerTime := time.Now().Add(5 * time.Second)
+	if err := os.WriteFile(tokPath, []byte(`{"access_token":"ya29.fresh-from-disk","refresh_token":"1//new-refresh","expiry":"`+future+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(tokPath, newerTime, newerTime); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. ForceRefresh should immediately pick up the new token from disk without failing on missing refresh_token
+	got, err := m.ForceRefresh(context.Background())
+	if err != nil {
+		t.Fatalf("ForceRefresh should hot-reload newer token.json, got err: %v", err)
+	}
+	if got != "ya29.fresh-from-disk" {
+		t.Fatalf("expected ya29.fresh-from-disk, got %q", got)
+	}
+}
+
+func TestImportTokenRefreshFailurePreservesExistingToken(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+
+	m := &Manager{
+		clientID:     "test-client-id",
+		clientSecret: "test-client-secret",
+		token: &TokenData{
+			AccessToken:  "ya29.existing-valid",
+			RefreshToken: "1//existing-refresh",
+			Expiry:       time.Now().Add(time.Hour),
+		},
+		httpClient: &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusBadRequest,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader(`{"error":"invalid_grant"}`)),
+				}, nil
+			}),
+		},
+	}
+
+	if err := m.ImportToken(context.Background(), "1//bad-refresh-token"); err == nil {
+		t.Fatal("expected ImportToken to fail on HTTP 400 refresh response")
+	}
+	if m.token == nil || m.token.AccessToken != "ya29.existing-valid" || m.token.RefreshToken != "1//existing-refresh" {
+		t.Fatalf("existing in-memory token was overwritten after failed ImportToken: %+v", m.token)
+	}
+}
+

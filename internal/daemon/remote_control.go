@@ -1,31 +1,359 @@
 package daemon
 
 import (
-	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"github.com/sam/gemini-remote-linux/internal/config"
+	"github.com/sam/gemini-remote-linux/internal/localapi"
+	"github.com/sam/gemini-remote-linux/internal/robin"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
-
-	"github.com/sam/gemini-remote-linux/internal/localapi"
-	"github.com/sam/gemini-remote-linux/internal/proto"
-	"github.com/sam/gemini-remote-linux/internal/robin"
 )
 
 const (
-	maxRecentToolEvents          = 30
-	maxObservedSessions          = 64
-	maxObservedCallIDsPerSession = 256
+	maxRecentToolEvents           = 30
+	maxObservedSessions           = 64
+	maxObservedCallIDsPerSession  = 1024
+	maxToolHistoryFilesPerProfile = 200
 )
 
-type observedSession struct {
-	callIDs   map[string]struct{}
-	callOrder []string
+type observedToolCall struct {
+	CallID        string   `json:"call_id,omitempty"`
+	ToolName      string   `json:"tool_name,omitempty"`
+	Command       string   `json:"command,omitempty"`
+	Output        string   `json:"output,omitempty"`
+	Detail        string   `json:"detail,omitempty"`
+	DurationMs    int64    `json:"duration_ms,omitempty"`
+	Failed        bool     `json:"failed,omitempty"`
+	ViewedImages  []string `json:"viewed_images,omitempty"`
+	SearchResults []string `json:"search_results,omitempty"`
 }
 
-// RemoteStatus는 현재 이 PC 원격 제어 데몬의 실시간 상태 스냅샷을 반환한다.
+type observedSession struct {
+	callIDs     map[string]struct{}
+	callOrder   []string
+	callDetails map[string]*observedToolCall
+	mcpCalls    []*observedToolCall
+	byTool      map[string][]*observedToolCall
+	fromDisk    bool
+	callEvicted bool
+}
+
+func sanitizeToolHistoryToken(s string) string {
+	return strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			return r
+		}
+		return '_'
+	}, s)
+}
+
+func toolHistoryDir() string {
+	base := strings.TrimSpace(os.Getenv("XDG_CACHE_HOME"))
+	if base == "" {
+		var err error
+		base, err = os.UserCacheDir()
+		if err != nil || base == "" {
+			return ""
+		}
+	}
+	profile := strings.TrimSpace(config.ActiveProfile())
+	if profile == "" {
+		profile = "default"
+	}
+	safeProfile := sanitizeToolHistoryToken(profile)
+	if safeProfile == "" {
+		safeProfile = "default"
+	}
+	return filepath.Join(base, "gemini-remote", "tool_history", safeProfile)
+}
+
+func toolHistoryFilePath(convID string) string {
+	convID = strings.TrimSpace(convID)
+	if convID == "" {
+		return ""
+	}
+	dir := toolHistoryDir()
+	if dir == "" {
+		return ""
+	}
+	safe := sanitizeToolHistoryToken(convID)
+	if safe == "" {
+		return ""
+	}
+	return filepath.Join(dir, safe+".json")
+}
+
+func (d *Daemon) shouldPersistToolHistory() bool {
+	if d.cfg == nil {
+		return false
+	}
+	if strings.HasPrefix(d.cfg.DeviceID, "DEV-") && os.Getenv("XDG_CACHE_HOME") == "" {
+		return false
+	}
+	return true
+}
+
+func writeFileAtomic(fp string, data []byte) error {
+	dir := filepath.Dir(fp)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".tool_history.*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := f.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, fp); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+func pruneToolHistoryDir(dir string, maxFiles int) {
+	if dir == "" || maxFiles <= 0 {
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	type histFile struct {
+		name    string
+		modTime time.Time
+	}
+	var files []histFile
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		files = append(files, histFile{name: e.Name(), modTime: info.ModTime()})
+	}
+	if len(files) <= maxFiles {
+		return
+	}
+	sort.Slice(files, func(i, j int) bool {
+		if !files[i].modTime.Equal(files[j].modTime) {
+			return files[i].modTime.Before(files[j].modTime)
+		}
+		return files[i].name < files[j].name
+	})
+	toRemove := len(files) - maxFiles
+	for i := 0; i < toRemove; i++ {
+		_ = os.Remove(filepath.Join(dir, files[i].name))
+	}
+}
+
+func (d *Daemon) snapshotObservedSessionLocked(sessionID string, obs *observedSession) (string, []*observedToolCall) {
+	if !d.shouldPersistToolHistory() || obs == nil || len(obs.callOrder) == 0 {
+		return "", nil
+	}
+	fp := toolHistoryFilePath(sessionID)
+	if fp == "" {
+		return "", nil
+	}
+	records := make([]*observedToolCall, 0, len(obs.callOrder))
+	for _, cid := range obs.callOrder {
+		if rec := obs.callDetails[cid]; rec != nil {
+			cp := *rec
+			if len(rec.ViewedImages) > 0 {
+				cp.ViewedImages = append([]string(nil), rec.ViewedImages...)
+			}
+			if len(rec.SearchResults) > 0 {
+				cp.SearchResults = append([]string(nil), rec.SearchResults...)
+			}
+			records = append(records, &cp)
+		}
+	}
+	if len(records) == 0 {
+		return "", nil
+	}
+	return fp, records
+}
+
+type snapshotWriteQueue struct {
+	mu         sync.Mutex
+	writtenGen uint64
+	latestGen  uint64
+}
+
+var (
+	snapshotWritersMu sync.Mutex
+	snapshotWriters   = make(map[string]*snapshotWriteQueue)
+)
+
+func getSnapshotWriteQueue(fp string) *snapshotWriteQueue {
+	snapshotWritersMu.Lock()
+	defer snapshotWritersMu.Unlock()
+	q := snapshotWriters[fp]
+	if q == nil {
+		q = &snapshotWriteQueue{}
+		snapshotWriters[fp] = q
+	}
+	return q
+}
+
+func nextSnapshotGen(fp string) uint64 {
+	snapshotWritersMu.Lock()
+	defer snapshotWritersMu.Unlock()
+	q := snapshotWriters[fp]
+	if q == nil {
+		q = &snapshotWriteQueue{}
+		snapshotWriters[fp] = q
+	}
+	q.latestGen++
+	return q.latestGen
+}
+
+func writeObservedSessionSnapshot(fp string, records []*observedToolCall) {
+	writeObservedSessionSnapshotGen(fp, nextSnapshotGen(fp), records)
+}
+
+func writeObservedSessionSnapshotGen(fp string, gen uint64, records []*observedToolCall) {
+	if fp == "" || len(records) == 0 {
+		return
+	}
+	data, err := json.Marshal(records)
+	if err != nil {
+		return
+	}
+	q := getSnapshotWriteQueue(fp)
+	q.mu.Lock()
+	if gen < q.writtenGen {
+		q.mu.Unlock()
+		return
+	}
+	err = writeFileAtomic(fp, data)
+	if gen > q.writtenGen {
+		q.writtenGen = gen
+	}
+	q.mu.Unlock()
+	if err != nil {
+		return
+	}
+	pruneToolHistoryDir(filepath.Dir(fp), maxToolHistoryFilesPerProfile)
+}
+
+func isObservedMCPTool(toolName string) bool {
+	t := strings.TrimSpace(toolName)
+	if t == "" {
+		return false
+	}
+	if t == "execute_mcp" ||
+		strings.HasPrefix(t, "gemini_remote_") ||
+		strings.HasPrefix(t, "git_") ||
+		strings.HasPrefix(t, "obsidian_") {
+		return true
+	}
+	if idx := strings.Index(t, "__"); idx > 0 && idx+2 < len(t) {
+		return true
+	}
+	if idx := strings.Index(t, "/"); idx > 0 && idx+1 < len(t) && !strings.HasPrefix(t, "/") {
+		return true
+	}
+	return false
+}
+
+func syntheticCallID(ev robin.ToolExecEvent) string {
+	h := sha256.New()
+	_, _ = h.Write([]byte(strings.TrimSpace(ev.SessionID)))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(strings.TrimSpace(ev.ToolName)))
+	_, _ = h.Write([]byte{0})
+	if ev.Command != "" {
+		_, _ = h.Write([]byte(ev.Command))
+	} else {
+		_, _ = h.Write([]byte(ev.Detail))
+	}
+	sum := hex.EncodeToString(h.Sum(nil))[:12]
+	name := sanitizeToolHistoryToken(ev.ToolName)
+	if name == "" {
+		name = "tool"
+	}
+	return fmt.Sprintf("syn:%s:%s", name, sum)
+}
+
+func (d *Daemon) loadObservedSessionFromDisk(fp string) *observedSession {
+	if fp == "" {
+		return nil
+	}
+	data, err := os.ReadFile(fp)
+	if err != nil || len(data) == 0 {
+		return nil
+	}
+	var records []*observedToolCall
+	if err := json.Unmarshal(data, &records); err != nil || len(records) == 0 {
+		return nil
+	}
+	obs := &observedSession{
+		callIDs:     make(map[string]struct{}, len(records)),
+		callDetails: make(map[string]*observedToolCall, len(records)),
+		byTool:      make(map[string][]*observedToolCall),
+		fromDisk:    true,
+	}
+	for _, rec := range records {
+		if rec == nil || rec.CallID == "" {
+			continue
+		}
+		obs.callIDs[rec.CallID] = struct{}{}
+		obs.callOrder = append(obs.callOrder, rec.CallID)
+		obs.callDetails[rec.CallID] = rec
+		if isObservedMCPTool(rec.ToolName) {
+			obs.mcpCalls = append(obs.mcpCalls, rec)
+		}
+		if rec.ToolName != "" {
+			obs.byTool[rec.ToolName] = append(obs.byTool[rec.ToolName], rec)
+		}
+	}
+	return obs
+}
+
+func (d *Daemon) storeObservedSessionLocked(sessionID string, obs *observedSession) *observedSession {
+	if d.observedSessions == nil {
+		d.observedSessions = make(map[string]*observedSession)
+	}
+	if existing := d.observedSessions[sessionID]; existing != nil {
+		return existing
+	}
+	if len(d.observedSessionOrder) >= maxObservedSessions {
+		evict := d.observedSessionOrder[0]
+		d.observedSessionOrder = d.observedSessionOrder[1:]
+		delete(d.observedSessions, evict)
+	}
+	d.observedSessions[sessionID] = obs
+	d.observedSessionOrder = append(d.observedSessionOrder, sessionID)
+	return obs
+}
+
+// RemoteStatus returns a live status snapshot of this PC's remote control daemon.
 func (d *Daemon) RemoteStatus() localapi.RemoteStatusSnapshot {
 	d.sessionMu.Lock()
 	sessions := make([]string, 0, len(d.activeSessions))
@@ -83,10 +411,11 @@ func (d *Daemon) RemoteStatus() localapi.RemoteStatusSnapshot {
 		MCPServers:        mcps,
 		RecentEvents:      events,
 		LastSyncUnix:      lastSync,
+		ComputerUse:       d.ComputerUse().State(),
 	}
 }
 
-// SubscribeRemoteEvents는 원격 도구 실행 및 연결 상태 변경 이벤트 채널을 구독한다.
+// SubscribeRemoteEvents subscribes to remote tool execution and connection state change events.
 func (d *Daemon) SubscribeRemoteEvents() (<-chan robin.ToolExecEvent, func()) {
 	ch := make(chan robin.ToolExecEvent, 32)
 	d.statusMu.Lock()
@@ -102,311 +431,4 @@ func (d *Daemon) SubscribeRemoteEvents() (<-chan robin.ToolExecEvent, func()) {
 		d.statusMu.Unlock()
 	}
 	return ch, unsub
-}
-
-func (d *Daemon) recordObservedSessionLocked(sessionID, callID string) {
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" {
-		return
-	}
-	if d.observedSessions == nil {
-		d.observedSessions = make(map[string]*observedSession)
-	}
-	obs, exists := d.observedSessions[sessionID]
-	if !exists {
-		if len(d.observedSessionOrder) >= maxObservedSessions {
-			evict := d.observedSessionOrder[0]
-			d.observedSessionOrder = d.observedSessionOrder[1:]
-			delete(d.observedSessions, evict)
-		}
-		obs = &observedSession{
-			callIDs: make(map[string]struct{}),
-		}
-		d.observedSessions[sessionID] = obs
-		d.observedSessionOrder = append(d.observedSessionOrder, sessionID)
-	}
-	callID = strings.TrimSpace(callID)
-	if callID == "" {
-		return
-	}
-	if _, seen := obs.callIDs[callID]; seen {
-		return
-	}
-	if len(obs.callOrder) >= maxObservedCallIDsPerSession {
-		evictCall := obs.callOrder[0]
-		obs.callOrder = obs.callOrder[1:]
-		delete(obs.callIDs, evictCall)
-	}
-	obs.callIDs[callID] = struct{}{}
-	obs.callOrder = append(obs.callOrder, callID)
-}
-
-// AnnotateToolActivities는 데몬이 실제로 연결·관찰한 세션에서 PC로 도착하지 않은
-// client:* 도구 호출에 PolicyBlocked = true를 마킹한다.
-// 관찰하지 않은 세션(재시작 이전 과거 대화·다른 기기), 비-client 도구, ID가 비어 있는 항목은 건드리지 않는다.
-func (d *Daemon) AnnotateToolActivities(convID string, acts []proto.RemoteToolActivity) {
-	convID = strings.TrimSpace(convID)
-	if convID == "" || len(acts) == 0 {
-		return
-	}
-	d.statusMu.RLock()
-	obs := d.observedSessions[convID]
-	if obs == nil {
-		d.statusMu.RUnlock()
-		return
-	}
-	for i := range acts {
-		if !acts[i].IsClientTool() || acts[i].ID == "" {
-			continue
-		}
-		if _, received := obs.callIDs[acts[i].ID]; !received {
-			acts[i].PolicyBlocked = true
-		}
-	}
-	d.statusMu.RUnlock()
-}
-
-func (d *Daemon) recordToolEvent(ev robin.ToolExecEvent) {
-	if ev.TimestampUnix == 0 {
-		ev.TimestampUnix = time.Now().Unix()
-	}
-
-	if sid := strings.TrimSpace(ev.SessionID); sid != "" {
-		switch ev.Phase {
-		case "started":
-			d.sessionMu.Lock()
-			if entry := d.activeSessions[sid]; entry != nil {
-				entry.isIdle = false
-				entry.turnActive = true
-			}
-			d.sessionMu.Unlock()
-		case "turn_completed", "session_ended":
-			d.sessionMu.Lock()
-			if entry := d.activeSessions[sid]; entry != nil {
-				entry.turnActive = false
-				entry.inToolCall = false
-			}
-			d.sessionMu.Unlock()
-		}
-	}
-
-	d.statusMu.Lock()
-	switch ev.Phase {
-	case "session_connected", "started", "finished", "error", "turn_completed":
-		d.recordObservedSessionLocked(ev.SessionID, ev.CallID)
-	}
-	switch ev.Phase {
-	case "started":
-		d.currentTool = ev.ToolName
-		d.currentToolArgs = ev.ArgsBrief
-	case "finished", "error", "session_ended", "turn_completed":
-		if ev.Phase == "session_ended" || ev.Phase == "turn_completed" || d.currentTool == ev.ToolName {
-			d.currentTool = ""
-			d.currentToolArgs = ""
-		}
-	}
-	// 상태 알림이나 세션 수명 이벤트가 아닌 실제 원격 도구 호출만 최근 이력에 보관
-	if ev.Phase != "status_changed" && ev.ToolName != "remote_session" {
-		d.recentEvents = append(d.recentEvents, ev)
-		if len(d.recentEvents) > maxRecentToolEvents {
-			d.recentEvents = d.recentEvents[len(d.recentEvents)-maxRecentToolEvents:]
-		}
-	}
-	for ch := range d.subscribers {
-		select {
-		case ch <- ev:
-		default:
-		}
-	}
-	d.statusMu.Unlock()
-}
-
-func (d *Daemon) notifyStatusChanged(toolName string) {
-	d.recordToolEvent(robin.ToolExecEvent{
-		ToolName:      toolName,
-		Phase:         "status_changed",
-		TimestampUnix: time.Now().Unix(),
-	})
-}
-
-func (d *Daemon) notifyConversationUpdated(convID string) {
-	d.recordToolEvent(robin.ToolExecEvent{
-		SessionID:     convID,
-		ToolName:      "conversations_updated",
-		Phase:         "status_changed",
-		TimestampUnix: time.Now().Unix(),
-	})
-}
-
-func (d *Daemon) markSynced() {
-	d.statusMu.Lock()
-	d.lastSyncUnix = time.Now().Unix()
-	d.statusMu.Unlock()
-}
-
-func (d *Daemon) cancelAllSessions() {
-	d.sessionMu.Lock()
-	for rk, entry := range d.activeSessions {
-		if entry != nil {
-			entry.stopHintWatchdogLocked()
-			if entry.cancel != nil {
-				entry.cancel()
-			}
-		}
-		delete(d.activeSessions, rk)
-	}
-	d.sessionMu.Unlock()
-
-	d.statusMu.Lock()
-	d.currentTool = ""
-	d.currentToolArgs = ""
-	d.statusMu.Unlock()
-}
-
-// SetRemoteEnabled는 이 PC의 원격 제어 수신 활성화 상태를 전환하고 서버에 즉시 반영한다.
-func (d *Daemon) SetRemoteEnabled(ctx context.Context, enabled bool) error {
-	d.cfgMu.RLock()
-	prevEnabled := d.cfg.IsRemoteEnabled()
-	d.cfgMu.RUnlock()
-
-	if enabled {
-		if _, err := d.doRegisterDevice(ctx); err != nil {
-			return fmt.Errorf("기기 등록 실패: %w", err)
-		}
-		d.cfgMu.Lock()
-		d.cfg.SetRemoteEnabled(true)
-		saveErr := d.cfg.Save()
-		if saveErr != nil {
-			d.cfg.SetRemoteEnabled(prevEnabled)
-			d.cfgMu.Unlock()
-			return fmt.Errorf("설정 저장 실패: %w", saveErr)
-		}
-		d.cfgMu.Unlock()
-
-		_ = d.doReportPresence(ctx)
-		d.markSynced()
-		fmt.Printf("[daemon] 원격 제어 활성화 및 서버 등록 완료\n")
-	} else {
-		if err := d.doUnregisterDevice(ctx); err != nil {
-			return fmt.Errorf("기기 등록 해제 실패: %w", err)
-		}
-		d.cfgMu.Lock()
-		d.cfg.SetRemoteEnabled(false)
-		saveErr := d.cfg.Save()
-		if saveErr != nil {
-			d.cfg.SetRemoteEnabled(prevEnabled)
-			d.cfgMu.Unlock()
-			return fmt.Errorf("설정 저장 실패: %w", saveErr)
-		}
-		d.cfgMu.Unlock()
-
-		d.cancelAllSessions()
-		d.markSynced()
-		fmt.Printf("[daemon] 원격 제어 비활성화 및 서버 등록 해제 완료\n")
-	}
-	d.notifyStatusChanged("remote_toggle")
-	return nil
-}
-
-// SyncRegistration은 현재 설정(허용 폴더·도구·MCP)을 서버에 즉시 재등록한다.
-func (d *Daemon) SyncRegistration(ctx context.Context) error {
-	d.cfgMu.RLock()
-	enabled := d.cfg.IsRemoteEnabled()
-	d.cfgMu.RUnlock()
-	if !enabled {
-		return fmt.Errorf("원격 제어가 꺼져 있습니다. 먼저 원격 연결을 켜세요")
-	}
-	if _, err := d.doRegisterDevice(ctx); err != nil {
-		return fmt.Errorf("RegisterDevice 실패: %w", err)
-	}
-	_ = d.doReportPresence(ctx)
-	d.markSynced()
-	d.notifyStatusChanged("register_sync")
-	return nil
-}
-
-func normalizeFolderPath(raw string) (string, error) {
-	p := strings.TrimSpace(raw)
-	if p == "" {
-		return "", fmt.Errorf("폴더 경로가 비어 있습니다")
-	}
-	if p == "~" || strings.HasPrefix(p, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			if p == "~" {
-				p = home
-			} else {
-				p = filepath.Join(home, p[2:])
-			}
-		}
-	}
-	abs, err := filepath.Abs(p)
-	if err != nil {
-		return "", fmt.Errorf("잘못된 폴더 경로: %w", err)
-	}
-	return filepath.Clean(abs), nil
-}
-
-// AddConnectedFolder는 원격 허용 폴더를 추가·저장하고 원격 활성화 시 서버에 즉시 동기화한다.
-func (d *Daemon) AddConnectedFolder(ctx context.Context, dir string) error {
-	clean, err := normalizeFolderPath(dir)
-	if err != nil {
-		return err
-	}
-	st, err := os.Stat(clean)
-	if err != nil {
-		return fmt.Errorf("폴더를 찾을 수 없습니다 (%s): %w", clean, err)
-	}
-	if !st.IsDir() {
-		return fmt.Errorf("디렉터리가 아닙니다: %s", clean)
-	}
-
-	d.cfgMu.Lock()
-	d.cfg.AddConnectedFolder(clean)
-	enabled := d.cfg.IsRemoteEnabled()
-	saveErr := d.cfg.Save()
-	d.cfgMu.Unlock()
-	if saveErr != nil {
-		return fmt.Errorf("설정 저장 실패: %w", saveErr)
-	}
-
-	if enabled {
-		if _, err := d.robinCli.RegisterDevice(ctx); err != nil {
-			fmt.Printf("[daemon] 폴더 추가 후 RegisterDevice 경고: %v\n", err)
-		} else {
-			d.markSynced()
-		}
-	}
-	d.notifyStatusChanged("folders_changed")
-	return nil
-}
-
-// RemoveConnectedFolder는 원격 허용 폴더를 제거·저장하고 원격 활성화 시 서버에 즉시 동기화한다.
-func (d *Daemon) RemoveConnectedFolder(ctx context.Context, dir string) error {
-	clean, err := normalizeFolderPath(dir)
-	if err != nil {
-		return err
-	}
-
-	d.cfgMu.Lock()
-	removed := d.cfg.RemoveConnectedFolder(clean, dir)
-	if !removed {
-		d.cfgMu.Unlock()
-		return fmt.Errorf("목록에 없는 폴더입니다: %s", clean)
-	}
-	enabled := d.cfg.IsRemoteEnabled()
-	saveErr := d.cfg.Save()
-	d.cfgMu.Unlock()
-	if saveErr != nil {
-		return fmt.Errorf("설정 저장 실패: %w", saveErr)
-	}
-
-	if enabled {
-		if _, err := d.robinCli.RegisterDevice(ctx); err != nil {
-			fmt.Printf("[daemon] 폴더 삭제 후 RegisterDevice 경고: %v\n", err)
-		} else {
-			d.markSynced()
-		}
-	}
-	d.notifyStatusChanged("folders_changed")
-	return nil
 }

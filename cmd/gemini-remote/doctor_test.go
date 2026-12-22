@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sam/gemini-remote-linux/internal/config"
 )
 
 func TestDiagnoseErrorHint(t *testing.T) {
@@ -16,25 +18,25 @@ func TestDiagnoseErrorHint(t *testing.T) {
 		wantSub   string
 	}{
 		{
-			name:      "OAuth 만료",
+			name:      "OAuth expired",
 			checkName: "oauth_token",
 			err:       errors.New("rpc error: code = Unauthenticated"),
 			wantSub:   "gemini-remote login",
 		},
 		{
-			name:      "메타데이터/버전 불일치",
+			name:      "metadata/version mismatch",
 			checkName: "robin_user_status",
 			err:       errors.New("INVALID_ARGUMENT: ClientType is UNSPECIFIED"),
 			wantSub:   "UPSTREAM_SYNC.md",
 		},
 		{
-			name:      "RPC 미구현",
+			name:      "RPC unimplemented",
 			checkName: "robin_conversations",
 			err:       errors.New("gRPC status=12 UNIMPLEMENTED"),
 			wantSub:   "Diff",
 		},
 		{
-			name:      "Punctual 기본 힌트",
+			name:      "Punctual default hint",
 			checkName: "punctual_choose_server",
 			err:       errors.New("unexpected wire EOF"),
 			wantSub:   "GEMINI_DEBUG_WIRE=1",
@@ -44,7 +46,7 @@ func TestDiagnoseErrorHint(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got := diagnoseErrorHint(tc.checkName, tc.err)
 			if !strings.Contains(got, tc.wantSub) {
-				t.Fatalf("힌트에 %q가 포함되어야 함: got=%q", tc.wantSub, got)
+				t.Fatalf("expected hint to contain %q: got=%q", tc.wantSub, got)
 			}
 		})
 	}
@@ -64,9 +66,62 @@ func TestRunDoctorCheckPropagatesParentContext(t *testing.T) {
 	})
 	elapsed := time.Since(start)
 	if elapsed > 1*time.Second {
-		t.Fatalf("부모 컨텍스트 취소가 runDoctorCheck에 즉시 전파되어야 합니다: elapsed=%v", elapsed)
+		t.Fatalf("parent context cancellation should propagate immediately to runDoctorCheck: elapsed=%v", elapsed)
 	}
 	if chk.Status != doctorFail || !strings.Contains(chk.Detail, "context canceled") {
-		t.Fatalf("취소 결과 불일치: %+v", chk)
+		t.Fatalf("unexpected cancellation result: %+v", chk)
+	}
+}
+
+func TestCheckConfigAndCredentialsDoesNotMaskEmptyDeviceID(t *testing.T) {
+	cases := []struct {
+		name       string
+		cfg        *config.Config
+		wantStatus doctorStatus
+		wantSub    string
+	}{
+		{
+			name:       "empty DeviceID without creds fails",
+			cfg:        &config.Config{},
+			wantStatus: doctorFail,
+			wantSub:    "Device identifier is empty",
+		},
+		{
+			name: "empty DeviceID with creds fails",
+			cfg: &config.Config{
+				OAuthClientID:     "cid",
+				OAuthClientSecret: "csec",
+			},
+			wantStatus: doctorFail,
+			wantSub:    "Device identifier is empty",
+		},
+		{
+			name:       "non-empty DeviceID without creds warns",
+			cfg:        &config.Config{DeviceID: "dev-1"},
+			wantStatus: doctorWarn,
+			wantSub:    "no custom OAuth keys set",
+		},
+		{
+			name: "non-empty DeviceID with creds passes",
+			cfg: &config.Config{
+				DeviceID:          "dev-1",
+				OAuthClientID:     "cid",
+				OAuthClientSecret: "csec",
+			},
+			wantStatus: doctorPass,
+			wantSub:    "OK",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			status, detail, _ := checkConfigAndCredentials(tc.cfg)
+			if status != tc.wantStatus {
+				t.Fatalf("status mismatch: got=%s want=%s detail=%q", status, tc.wantStatus, detail)
+			}
+			if !strings.Contains(detail, tc.wantSub) {
+				t.Fatalf("detail mismatch: got=%q want substring %q", detail, tc.wantSub)
+			}
+		})
 	}
 }

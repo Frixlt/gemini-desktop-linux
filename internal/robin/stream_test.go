@@ -118,28 +118,28 @@ func TestActiveTurnDefersRolloverUntilSessionComplete(t *testing.T) {
 		flusher.Flush()
 
 		n := streamCount.Add(1)
-		// 첫 connect 프레임 읽기
+		// Read initial connect frame
 		if _, err := ReadGRPCFrame(r.Body); err != nil {
-			t.Errorf("stream %d connect 프레임 읽기 실패: %v", n, err)
+			t.Errorf("stream %d failed to read connect frame: %v", n, err)
 			return
 		}
 
 		if n == 1 {
 			_ = writeGRPCResponseFrame(w, flusher, encodeConnectAck(true, "c_turn13"))
-			// 턴 시작: list_mcp 도구 호출 전송
+			// Turn start: send list_mcp tool call
 			_ = writeGRPCResponseFrame(w, flusher, encodeToolCall("list_mcp", "", nil))
-			// 클라이언트의 도구 응답 프레임 수신 대기
+			// Wait for client tool response frame
 			if _, err := ReadGRPCFrame(r.Body); err != nil {
-				t.Errorf("도구 결과 프레임 수신 실패: %v", err)
+				t.Errorf("failed to receive tool result frame: %v", err)
 				return
 			}
-			// 롤오버 주기(90ms)를 넘겨 180ms 대기 — 활성 턴이므로 클라이언트가 끊지 않아야 한다.
+			// Wait 180ms past the rollover interval (90ms) — client must not close during an active turn.
 			time.Sleep(180 * time.Millisecond)
 			if err := writeGRPCResponseFrame(w, flusher, encodeSessionComplete("c_turn13")); err != nil {
-				t.Errorf("SessionComplete 전송 실패(롤오버가 활성 턴 중 스트림을 끊음): %v", err)
+				t.Errorf("failed to send SessionComplete (rollover closed stream during active turn): %v", err)
 				return
 			}
-			// 클라이언트가 half-close(EOF)를 먼저 보내고 정상 종료하는지 확인
+			// Verify client sends half-close (EOF) first and closes gracefully
 			if _, err := io.ReadAll(r.Body); err == nil {
 				clientHalfClosed.Store(true)
 			}
@@ -147,7 +147,7 @@ func TestActiveTurnDefersRolloverUntilSessionComplete(t *testing.T) {
 			return
 		}
 
-		// 두 번째 스트림은 세션 종료(connected=false)를 돌려주어 전체 세션 루프를 종료한다.
+		// Second stream returns session end (connected=false) to exit the overall session loop.
 		secondStreamOpened.Store(true)
 		_ = writeGRPCResponseFrame(w, flusher, encodeConnectAck(false, "c_turn13"))
 		w.Header().Set("Grpc-Status", "0")
@@ -164,16 +164,16 @@ func TestActiveTurnDefersRolloverUntilSessionComplete(t *testing.T) {
 	defer cancel()
 
 	if err := cli.ExecuteRemoteToolsSessionWithHooks(ctx, "c_turn13", "tok_1", SessionHooks{}); err != nil {
-		t.Fatalf("세션 실행 오류: %v", err)
+		t.Fatalf("session execution error: %v", err)
 	}
 	if !clientHalfClosed.Load() {
-		t.Fatal("SessionComplete 이후 클라이언트가 half-close(EOF) 없이 스트림을 강제 종료했습니다")
+		t.Fatal("client forcibly closed stream without half-close (EOF) after SessionComplete")
 	}
 	if !secondStreamOpened.Load() {
-		t.Fatal("SessionComplete 이후 후속 스트림이 열리지 않았습니다")
+		t.Fatal("follow-up stream was not opened after SessionComplete")
 	}
 	if got := streamCount.Load(); got != 2 {
-		t.Fatalf("활성 턴 중 중복 롤오버 없이 총 2회(초기+1회 갱신)만 연결되어야 함: got=%d", got)
+		t.Fatalf("expected exactly 2 connections (initial + 1 renewal) without duplicate rollover during active turn: got=%d", got)
 	}
 }
 
@@ -195,7 +195,7 @@ func TestDeferredRolloverGraceTimeoutFallback(t *testing.T) {
 		if _, err := ReadGRPCFrame(r.Body); err != nil {
 			return
 		}
-		// SessionComplete를 보내지 않고 클라이언트의 지연 롤오버 유예 만료(half-close)를 기다린다.
+		// Without sending SessionComplete, wait for the client's deferred rollover grace expiry (half-close).
 		if _, err := io.ReadAll(r.Body); err == nil {
 			halfClosed.Store(true)
 		}
@@ -214,13 +214,13 @@ func TestDeferredRolloverGraceTimeoutFallback(t *testing.T) {
 	elapsed := time.Since(start)
 
 	if res.outcome != streamRenewAcrossTurns {
-		t.Fatalf("유예 만료 후 streamRenewAcrossTurns여야 함: got=%v err=%v", res.outcome, res.err)
+		t.Fatalf("expected streamRenewAcrossTurns after grace expiry: got=%v err=%v", res.outcome, res.err)
 	}
 	if !res.gracefulEOF || !halfClosed.Load() {
-		t.Fatalf("유예 만료 시에도 half-close 기반 정상 종료여야 함: gracefulEOF=%v halfClosed=%v", res.gracefulEOF, halfClosed.Load())
+		t.Fatalf("expected graceful half-close shutdown on grace expiry: gracefulEOF=%v halfClosed=%v", res.gracefulEOF, halfClosed.Load())
 	}
 	if elapsed < 140*time.Millisecond {
-		t.Fatalf("롤오버(60ms)+유예(100ms) 이전에 조기 종료되었습니다: elapsed=%v", elapsed)
+		t.Fatalf("closed prematurely before rollover (60ms) + grace (100ms): elapsed=%v", elapsed)
 	}
 }
 
@@ -247,7 +247,7 @@ func TestForcedCloseUsesLongerReconnectCooldown(t *testing.T) {
 		}
 		if idx == 1 {
 			_ = writeGRPCResponseFrame(w, flusher, encodeConnectAck(true, "c_forced"))
-			// half-close가 와도 응답 스트림 EOF를 닫지 않고 버텨 강제 종료(gracefulEOF=false)를 유도한다.
+			// Hold the response stream open without sending EOF even after half-close to trigger forced close (gracefulEOF=false).
 			select {
 			case <-r.Context().Done():
 			case <-releaseFirst:
@@ -268,23 +268,23 @@ func TestForcedCloseUsesLongerReconnectCooldown(t *testing.T) {
 	defer cancel()
 
 	if err := cli.ExecuteRemoteToolsSessionWithHooks(ctx, "c_forced", "", SessionHooks{}); err != nil {
-		t.Fatalf("세션 실행 오류: %v", err)
+		t.Fatalf("session execution error: %v", err)
 	}
 
 	mu.Lock()
 	defer mu.Unlock()
 	if len(connectTimes) != 2 {
-		t.Fatalf("총 2회 연결되어야 함: got=%d", len(connectTimes))
+		t.Fatalf("expected 2 total connections: got=%d", len(connectTimes))
 	}
 	gap := connectTimes[1].Sub(connectTimes[0])
-	// 최소 rollover(60ms) + gracefulCloseTimeout(80ms) + forcedReconnectDelay(220ms) = 360ms 근방
+	// Approximately rollover(60ms) + gracefulCloseTimeout(80ms) + forcedReconnectDelay(220ms) = 360ms minimum
 	if gap < 300*time.Millisecond {
-		t.Fatalf("강제 종료 후 충분한 재연결 쿨다운(forcedReconnectDelay)이 적용되지 않았습니다: gap=%v", gap)
+		t.Fatalf("insufficient reconnect cooldown (forcedReconnectDelay) after forced close: gap=%v", gap)
 	}
 }
 
 func TestRefreshChRefreshesOnlyWhenIdle(t *testing.T) {
-	t.Run("유휴_상태에서는_즉시_정상종료_갱신", func(t *testing.T) {
+	t.Run("idle_state_gracefully_closes_and_renews_immediately", func(t *testing.T) {
 		var halfClosed atomic.Bool
 		connectedCh := make(chan struct{})
 
@@ -320,11 +320,11 @@ func TestRefreshChRefreshesOnlyWhenIdle(t *testing.T) {
 
 		res := cli.runSingleRemoteToolStream(ctx, "c_hint_idle", "", SessionHooks{RefreshCh: refreshCh})
 		if res.outcome != streamRenewAcrossTurns || !res.fromHintRefresh || !res.gracefulEOF || !halfClosed.Load() {
-			t.Fatalf("유휴 힌트 갱신 결과 불일치: %+v halfClosed=%v", res, halfClosed.Load())
+			t.Fatalf("idle hint renewal result mismatch: %+v halfClosed=%v", res, halfClosed.Load())
 		}
 	})
 
-	t.Run("활성_턴_진행중에는_RefreshCh_무시", func(t *testing.T) {
+	t.Run("ignores_RefreshCh_during_active_turn", func(t *testing.T) {
 		toolDoneCh := make(chan struct{})
 		refreshSent := make(chan struct{})
 
@@ -341,14 +341,14 @@ func TestRefreshChRefreshesOnlyWhenIdle(t *testing.T) {
 			_ = writeGRPCResponseFrame(w, flusher, encodeConnectAck(true, "c_hint_active"))
 			_ = writeGRPCResponseFrame(w, flusher, encodeToolCall("list_mcp", "", nil))
 			if _, err := ReadGRPCFrame(r.Body); err != nil {
-				t.Errorf("도구 결과 수신 실패: %v", err)
+				t.Errorf("failed to receive tool result: %v", err)
 				return
 			}
 			close(toolDoneCh)
 			<-refreshSent
 			time.Sleep(80 * time.Millisecond)
 			if err := writeGRPCResponseFrame(w, flusher, encodeSessionComplete("c_hint_active")); err != nil {
-				t.Errorf("활성 턴 중 RefreshCh가 스트림을 끊음: %v", err)
+				t.Errorf("RefreshCh closed stream during active turn: %v", err)
 				return
 			}
 			_, _ = io.ReadAll(r.Body)
@@ -370,33 +370,33 @@ func TestRefreshChRefreshesOnlyWhenIdle(t *testing.T) {
 
 		res := cli.runSingleRemoteToolStream(ctx, "c_hint_active", "", SessionHooks{RefreshCh: refreshCh})
 		if res.outcome != streamRenewAcrossTurns || res.fromHintRefresh || !res.gracefulEOF {
-			t.Fatalf("활성 턴에서는 RefreshCh를 무시하고 SessionComplete로 종료해야 함: %+v", res)
+			t.Fatalf("must ignore RefreshCh during active turn and close on SessionComplete: %+v", res)
 		}
 	})
 }
 
 func TestCanParallelizeToolBatch(t *testing.T) {
 	if canParallelizeToolBatch([]proto.RemoteFunctionCall{{Name: "client:read_file"}}) {
-		t.Fatal("단건 호출은 병렬 배치 대상이 아니어야 함")
+		t.Fatal("single call must not be treated as a parallel batch")
 	}
 	if !canParallelizeToolBatch([]proto.RemoteFunctionCall{
 		{Name: "client:view_file"},
 		{Name: "grep_search"},
 		{Name: "client:list_dir"},
 	}) {
-		t.Fatal("읽기 전용 다중 호출은 병렬 실행 가능해야 함")
+		t.Fatal("multiple read-only calls should be eligible for parallel execution")
 	}
 	if canParallelizeToolBatch([]proto.RemoteFunctionCall{
 		{Name: "client:view_file"},
 		{Name: "client:replace_file_content"},
 	}) {
-		t.Fatal("쓰기 도구가 포함된 배치는 순차 실행해야 함")
+		t.Fatal("batch containing a write tool must run sequentially")
 	}
 	if canParallelizeToolBatch([]proto.RemoteFunctionCall{
 		{Name: "client:run_command"},
 		{Name: "client:read_file"},
 	}) {
-		t.Fatal("셸 명령이 포함된 배치는 순차 실행해야 함")
+		t.Fatal("batch containing a shell command must run sequentially")
 	}
 }
 
@@ -414,25 +414,25 @@ func TestExecuteRemoteToolsProactiveRetriesUntilSessionReady(t *testing.T) {
 			return
 		}
 		if n == 1 {
-			// 첫 시도는 서버 세션 미등록(connected=false) 응답
+			// First attempt returns server session not registered (connected=false)
 			_ = writeGRPCResponseFrame(w, flusher, encodeConnectAck(false, ""))
 			w.Header().Set("Grpc-Status", "0")
 			return
 		}
 		if n == 2 {
-			// 두 번째 시도는 NOT_FOUND(status=5)
+			// Second attempt returns NOT_FOUND (status=5)
 			w.Header().Set("Grpc-Status", "5")
 			return
 		}
 		if n == 3 {
-			// 세 번째 시도에서 정상 연결 후 턴 완료
+			// Third attempt connects normally and completes the turn
 			_ = writeGRPCResponseFrame(w, flusher, encodeConnectAck(true, "c_proactive"))
 			_ = writeGRPCResponseFrame(w, flusher, encodeSessionComplete("c_proactive"))
 			_, _ = io.ReadAll(r.Body)
 			w.Header().Set("Grpc-Status", "0")
 			return
 		}
-		// 턴 완료 후 멀티턴 갱신 연결에서는 세션 종료 확인
+		// Confirm session end on multi-turn renewal connection after turn completion
 		_ = writeGRPCResponseFrame(w, flusher, encodeConnectAck(false, ""))
 		w.Header().Set("Grpc-Status", "0")
 	})
@@ -446,9 +446,9 @@ func TestExecuteRemoteToolsProactiveRetriesUntilSessionReady(t *testing.T) {
 	defer cancel()
 
 	if err := cli.ExecuteRemoteToolsSessionWithHooks(ctx, "c_proactive", "", SessionHooks{Proactive: true}); err != nil {
-		t.Fatalf("선제 로컬 세션 재시도 실패: %v", err)
+		t.Fatalf("proactive local session retry failed: %v", err)
 	}
 	if got := attempts.Load(); got != 4 {
-		t.Fatalf("예상 연결 시도 횟수 불일치: got=%d want=4", got)
+		t.Fatalf("unexpected connection attempt count: got=%d want=4", got)
 	}
 }

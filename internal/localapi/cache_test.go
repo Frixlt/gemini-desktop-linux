@@ -14,32 +14,32 @@ func TestImageCacheLRUAndTTL(t *testing.T) {
 	c := newImageCache(20, 2, 50*time.Millisecond)
 
 	c.Put("a", []byte("12345678"), "image/png") // 8B
-	c.Put("b", []byte("abcdefgh"), "image/jpeg") // 8B (총 16B)
+	c.Put("b", []byte("abcdefgh"), "image/jpeg") // 8B (16B total)
 
-	// "a"를 조회해 LRU 최상단으로 승격
+	// Read "a" to promote it to the top of the LRU.
 	if got, ct, ok := c.Get("a"); !ok || string(got) != "12345678" || ct != "image/png" {
-		t.Fatalf("캐시 히트 실패: ok=%v got=%q ct=%q", ok, got, ct)
+		t.Fatalf("cache hit failed: ok=%v got=%q ct=%q", ok, got, ct)
 	}
 
-	// "c" 추가 시 maxEntries=2/maxBytes=20 초과로 가장 오래된 "b"가 퇴출되어야 함
+	// Adding "c" exceeds maxEntries=2/maxBytes=20, so the oldest entry "b" should be evicted.
 	c.Put("c", []byte("ABCDEFGH"), "image/webp")
 	if _, _, ok := c.Get("b"); ok {
-		t.Fatalf("가장 오래된 항목 b가 퇴출되지 않음")
+		t.Fatalf("oldest entry b was not evicted")
 	}
 	if _, _, ok := c.Get("a"); !ok {
-		t.Fatalf("최근 조회 항목 a가 유지되어야 함")
+		t.Fatalf("recently accessed entry a should remain cached")
 	}
 
-	// maxBytes/2(10B) 초과 항목은 캐시되지 않아야 함
+	// Entries larger than maxBytes/2 (10B) must not be cached.
 	c.Put("huge", []byte("01234567890"), "image/png")
 	if _, _, ok := c.Get("huge"); ok {
-		t.Fatalf("단일 항목 용량 상한 초과 데이터가 캐시됨")
+		t.Fatalf("entry exceeding single-item size cap was cached")
 	}
 
-	// TTL 만료 후 미스 반환
+	// Returns miss after TTL expires.
 	time.Sleep(70 * time.Millisecond)
 	if _, _, ok := c.Get("a"); ok {
-		t.Fatalf("TTL 만료 항목이 여전히 히트됨")
+		t.Fatalf("TTL-expired entry still hit")
 	}
 }
 
@@ -60,7 +60,7 @@ func TestSingleflightGroupDeduplicatesConcurrentCalls(t *testing.T) {
 				return "shared-result", nil
 			})
 			if err != nil {
-				t.Errorf("예상치 못한 오류: %v", err)
+				t.Errorf("unexpected error: %v", err)
 			}
 			results[idx] = val
 		}(i)
@@ -68,11 +68,11 @@ func TestSingleflightGroupDeduplicatesConcurrentCalls(t *testing.T) {
 	wg.Wait()
 
 	if got := calls.Load(); got != 1 {
-		t.Fatalf("동시 호출이 1회로 병합되어야 함: actual=%d", got)
+		t.Fatalf("concurrent calls should coalesce to 1 execution: actual=%d", got)
 	}
 	for i, r := range results {
 		if r != "shared-result" {
-			t.Fatalf("워커 %d 결과 불일치: %q", i, r)
+			t.Fatalf("worker %d result mismatch: %q", i, r)
 		}
 	}
 }
@@ -80,33 +80,33 @@ func TestSingleflightGroupDeduplicatesConcurrentCalls(t *testing.T) {
 func TestCompactStreamChunkPrefixAndReplace(t *testing.T) {
 	var prevText, prevThoughts string
 
-	// 1) 첫 청크: 빈 문자열의 접두사 연장이므로 Delta만 전송하고 Text는 생략
+	// 1) First chunk: prefix extension of empty string, so send only Delta and omit Text.
 	c1 := compactStreamChunk(proto.ChatStreamChunk{
 		Type:     "data",
-		Text:     "안녕",
-		Thoughts: "생각1",
+		Text:     "Hello",
+		Thoughts: "Thought 1",
 	}, &prevText, &prevThoughts)
-	if c1.Text != "" || c1.Delta != "안녕" || c1.Thoughts != "" || c1.ThoughtsDelta != "생각1" {
-		t.Fatalf("첫 청크 경량화 실패: %+v", c1)
+	if c1.Text != "" || c1.Delta != "Hello" || c1.Thoughts != "" || c1.ThoughtsDelta != "Thought 1" {
+		t.Fatalf("first chunk compaction failed: %+v", c1)
 	}
 
-	// 2) 두 번째 청크: 순수 접두사 연장 -> 증분만 전송
+	// 2) Second chunk: pure prefix extension -> send only deltas.
 	c2 := compactStreamChunk(proto.ChatStreamChunk{
 		Type:     "data",
-		Text:     "안녕하세요",
-		Thoughts: "생각1 생각2",
+		Text:     "Hello world",
+		Thoughts: "Thought 1 Thought 2",
 	}, &prevText, &prevThoughts)
-	if c2.Text != "" || c2.Delta != "하세요" || c2.Thoughts != "" || c2.ThoughtsDelta != " 생각2" {
-		t.Fatalf("접두사 연장 청크 경량화 실패: %+v", c2)
+	if c2.Text != "" || c2.Delta != " world" || c2.Thoughts != "" || c2.ThoughtsDelta != " Thought 2" {
+		t.Fatalf("prefix-extension chunk compaction failed: %+v", c2)
 	}
 
-	// 3) 세 번째 청크: 비접두사 교체 -> 전체 Text 유지
+	// 3) Third chunk: non-prefix replacement -> keep full Text.
 	c3 := compactStreamChunk(proto.ChatStreamChunk{
 		Type: "data",
-		Text: "완전히 바뀐 응답",
+		Text: "Completely replaced response",
 	}, &prevText, &prevThoughts)
-	if c3.Text != "완전히 바뀐 응답" || c3.Delta != "" {
-		t.Fatalf("비접두사 교체 청크 처리 실패: %+v", c3)
+	if c3.Text != "Completely replaced response" || c3.Delta != "" {
+		t.Fatalf("non-prefix replacement chunk handling failed: %+v", c3)
 	}
 }
 
@@ -125,7 +125,7 @@ func TestTTLCacheGenerationPreventsStalePollution(t *testing.T) {
 			return "stale-v1", nil
 		})
 		if err != nil {
-			t.Errorf("구세대 호출 오류: %v", err)
+			t.Errorf("stale-generation call error: %v", err)
 		}
 		oldResCh <- v
 	}()
@@ -138,12 +138,12 @@ func TestTTLCacheGenerationPreventsStalePollution(t *testing.T) {
 		return "fresh-v2", nil
 	})
 	if err != nil || v2 != "fresh-v2" {
-		t.Fatalf("신세대 결과 불일치: val=%q err=%v", v2, err)
+		t.Fatalf("new-generation result mismatch: val=%q err=%v", v2, err)
 	}
 
 	close(releaseOld)
 	if gotOld := <-oldResCh; gotOld != "stale-v1" {
-		t.Fatalf("구세대 반환값 불일치: %q", gotOld)
+		t.Fatalf("stale-generation return value mismatch: %q", gotOld)
 	}
 
 	cached, err := tc.GetOrDo(context.Background(), time.Minute, func(ctx context.Context) (string, error) {
@@ -151,9 +151,9 @@ func TestTTLCacheGenerationPreventsStalePollution(t *testing.T) {
 		return "unexpected-v3", nil
 	})
 	if err != nil || cached != "fresh-v2" {
-		t.Fatalf("구세대 완료 응답이 캐시를 재오염시켰습니다: got=%q err=%v", cached, err)
+		t.Fatalf("stale-generation response repopulated cache: got=%q err=%v", cached, err)
 	}
 	if calls.Load() != 2 {
-		t.Fatalf("호출 횟수가 2회여야 함: %d", calls.Load())
+		t.Fatalf("expected 2 total calls: %d", calls.Load())
 	}
 }

@@ -45,24 +45,24 @@ func TestParseWebChannelChunk(t *testing.T) {
 	chunk := fmt.Sprintf(`[[0, ["c", "SID_12345", null, 8]], [1, ["%s"]]]`, b64)
 
 	if sid := extractSID(chunk); sid != "SID_12345" {
-		t.Fatalf("SID 추출 실패: %s", sid)
+		t.Fatalf("failed to extract SID: %s", sid)
 	}
 
 	aid, payloads, shouldStop := ParseWebChannelChunk(chunk)
 	if aid != 1 || len(payloads) != 1 || shouldStop {
-		t.Fatalf("청크 파싱 결과 불일치: aid=%d, payloads=%d, stop=%v", aid, len(payloads), shouldStop)
+		t.Fatalf("chunk parse result mismatch: aid=%d, payloads=%d, stop=%v", aid, len(payloads), shouldStop)
 	}
 
 	changes, needsReconnect, err := proto.DecodeMultiWatchResponseBatch(payloads[0])
 	if err != nil || len(changes) != 1 || needsReconnect {
-		t.Fatalf("MultiWatchResponseBatch 디코딩 실패: %v, len=%d, reconnect=%v", err, len(changes), needsReconnect)
+		t.Fatalf("MultiWatchResponseBatch decode failed: %v, len=%d, reconnect=%v", err, len(changes), needsReconnect)
 	}
 	ev, err := proto.DecodeWakeUpPayload(changes[0].StreamID, changes[0].ObjectPath, changes[0].Payload)
 	if err != nil {
-		t.Fatalf("WakeUpPayload 디코딩 실패: %v", err)
+		t.Fatalf("WakeUpPayload decode failed: %v", err)
 	}
 	if ev.SessionRoutingKey != "session_key_777" || ev.RoutingToken != "routing_tok_888" {
-		t.Fatalf("디코딩된 이벤트 값 불일치: %+v", ev)
+		t.Fatalf("decoded event mismatch: %+v", ev)
 	}
 }
 
@@ -119,11 +119,11 @@ func TestConsumeBackChannelZombiePunctualTimeout(t *testing.T) {
 
 	select {
 	case err := <-doneCh:
-		if err == nil || !strings.Contains(err.Error(), "좀비 구독") {
-			t.Fatalf("Punctual 좀비 구독 타임아웃 오류 기대, 실제=%v", err)
+		if err == nil || !strings.Contains(err.Error(), "zombie subscription") {
+			t.Fatalf("expected Punctual zombie subscription timeout error, got=%v", err)
 		}
 	case <-time.After(450 * time.Millisecond):
-		t.Fatal("noop 수신 중에도 Punctual 워치독이 제때 작동하지 않았습니다")
+		t.Fatal("Punctual watchdog did not fire on time while receiving noop frames")
 	}
 }
 
@@ -151,10 +151,10 @@ func TestConsumeBackChannelPunctualCheckpointKeepsAlive(t *testing.T) {
 		}{aid: aid, err: err}
 	}()
 
-	// punctualTimeout(70ms)의 두 배 이상인 140ms 동안 25ms마다 Checkpoint 전송 시 끊기지 않아야 함
+	// Must stay alive while sending Checkpoints every 25ms for 140ms (> 2x punctualTimeout of 70ms).
 	for i := 1; i <= 6; i++ {
 		if _, err := io.WriteString(pw, makeCheckpointChunk(i)); err != nil {
-			t.Fatalf("Checkpoint 전송 실패(워치독이 조기 종료됨, step=%d): %v", i, err)
+			t.Fatalf("Checkpoint write failed (watchdog exited early, step=%d): %v", i, err)
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
@@ -163,13 +163,13 @@ func TestConsumeBackChannelPunctualCheckpointKeepsAlive(t *testing.T) {
 	select {
 	case res := <-doneCh:
 		if res.err != io.EOF {
-			t.Fatalf("정상 종료 시 io.EOF 기대, 실제=%v", res.err)
+			t.Fatalf("expected io.EOF on clean close, got=%v", res.err)
 		}
 		if res.aid != 6 {
-			t.Fatalf("마지막 AID 불일치: got=%d, want=6", res.aid)
+			t.Fatalf("last AID mismatch: got=%d, want=6", res.aid)
 		}
 	case <-time.After(500 * time.Millisecond):
-		t.Fatal("consumeBackChannel이 파이프 종료 후 제때 반환되지 않았습니다")
+		t.Fatal("consumeBackChannel did not return in time after pipe closed")
 	}
 }
 
@@ -233,7 +233,7 @@ func TestWatcher401TriggersForceRefreshAcrossChannels(t *testing.T) {
 						}, nil
 					}
 					if authHdr != "Bearer fresh-tok-1" {
-						t.Errorf("chooseServer 재시도 토큰 불일치: %q", authHdr)
+						t.Errorf("chooseServer retry token mismatch: %q", authHdr)
 					}
 					return &http.Response{
 						StatusCode: http.StatusOK,
@@ -251,7 +251,7 @@ func TestWatcher401TriggersForceRefreshAcrossChannels(t *testing.T) {
 						}, nil
 					}
 					if authHdr != "Bearer fresh-tok-2" {
-						t.Errorf("ForwardChannel 재시도 토큰 불일치: %q", authHdr)
+						t.Errorf("ForwardChannel retry token mismatch: %q", authHdr)
 					}
 					return &http.Response{
 						StatusCode: http.StatusOK,
@@ -269,7 +269,7 @@ func TestWatcher401TriggersForceRefreshAcrossChannels(t *testing.T) {
 						}, nil
 					}
 					if authHdr != "Bearer fresh-tok-3" {
-						t.Errorf("BackChannel 재시도 토큰 불일치: %q", authHdr)
+						t.Errorf("BackChannel retry token mismatch: %q", authHdr)
 					}
 					cancel()
 					return &http.Response{
@@ -278,7 +278,7 @@ func TestWatcher401TriggersForceRefreshAcrossChannels(t *testing.T) {
 						Body:       io.NopCloser(strings.NewReader("")),
 					}, nil
 				default:
-					t.Fatalf("예상치 못한 요청: %s %s", req.Method, req.URL.String())
+					t.Fatalf("unexpected request: %s %s", req.Method, req.URL.String())
 					return nil, nil
 				}
 			}),
@@ -291,38 +291,38 @@ func TestWatcher401TriggersForceRefreshAcrossChannels(t *testing.T) {
 	refreshes := tp.refreshCount
 	tp.mu.Unlock()
 	if refreshes != 3 {
-		t.Fatalf("chooseServer/ForwardChannel/BackChannel 각 401에서 ForceRefresh가 총 3회 호출되어야 함: got=%d", refreshes)
+		t.Fatalf("expected 3 ForceRefresh calls across chooseServer/ForwardChannel/BackChannel 401s: got=%d", refreshes)
 	}
 	if chooseCalls.Load() != 2 || fwdCalls.Load() != 2 || backCalls.Load() != 2 {
-		t.Fatalf("각 단계별 401 재시도 횟수 불일치: choose=%d fwd=%d back=%d", chooseCalls.Load(), fwdCalls.Load(), backCalls.Load())
+		t.Fatalf("per-stage 401 retry count mismatch: choose=%d fwd=%d back=%d", chooseCalls.Load(), fwdCalls.Load(), backCalls.Load())
 	}
 }
 
 func TestReadBoundedLineEnforcesLimitAndTransportTimeouts(t *testing.T) {
-	// 1) 라인 길이 상한 초과 차단 검증
+	// 1) Verify lines exceeding the max length are rejected.
 	r := bufio.NewReaderSize(strings.NewReader(strings.Repeat("a", 200)+"\n"), 32)
-	if _, err := readBoundedLine(r, 128); err == nil || !strings.Contains(err.Error(), "라인 크기 초과") {
-		t.Fatalf("라인 길이 상한 초과 시 에러 기대, 실제=%v", err)
+	if _, err := readBoundedLine(r, 128); err == nil || !strings.Contains(err.Error(), "line size exceeded") {
+		t.Fatalf("expected error when line exceeds max length, got=%v", err)
 	}
 
-	// 2) 버퍼 크기(32B)보다 크지만 상한(256B) 이하인 정상 라인 통과 검증
+	// 2) Verify valid lines larger than buffer (32B) but within cap (256B) succeed.
 	want := strings.Repeat("b", 100) + "\n"
 	r2 := bufio.NewReaderSize(strings.NewReader(want), 32)
 	got, err := readBoundedLine(r2, 256)
 	if err != nil || got != want {
-		t.Fatalf("정상 멀티-슬라이스 라인 읽기 실패: len=%d err=%v", len(got), err)
+		t.Fatalf("failed to read valid multi-slice line: len=%d err=%v", len(got), err)
 	}
 
-	// 3) NewWatcher Transport 타임아웃 검증
+	// 3) Verify NewWatcher Transport timeouts.
 	w := NewWatcher(nil, "DEV-1")
 	tr, ok := w.httpClient.Transport.(*http.Transport)
 	if !ok {
-		t.Fatalf("Transport 타입이 *http.Transport여야 함")
+		t.Fatalf("Transport must be of type *http.Transport")
 	}
 	if tr.DialContext == nil {
-		t.Fatal("Transport.DialContext가 설정되어야 함")
+		t.Fatal("Transport.DialContext must be set")
 	}
 	if tr.ResponseHeaderTimeout != 30*time.Second {
-		t.Fatalf("ResponseHeaderTimeout이 30s여야 함: got=%v", tr.ResponseHeaderTimeout)
+		t.Fatalf("ResponseHeaderTimeout must be 30s: got=%v", tr.ResponseHeaderTimeout)
 	}
 }

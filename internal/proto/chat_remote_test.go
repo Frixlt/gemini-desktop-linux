@@ -3,9 +3,9 @@ package proto
 import "testing"
 
 func TestEncodeProcessQueryFrames_AgentTaskAndRemoteDeviceTarget(t *testing.T) {
-	meta := EncodeChatRequestMetadata("ko-KR", "Asia/Seoul", "11111111-2222-4333-8444-5555555555aa")
+	meta := EncodeChatRequestMetadata("en-US", "UTC", "11111111-2222-4333-8444-5555555555aa")
 	f1, _, _ := EncodeProcessQueryFrames(meta, ChatQueryParams{
-		Text:                "hostname 확인해줘",
+		Text:                "Check the hostname",
 		AgentTask:           true,
 		TargetDeviceID:      "11111111-2222-4333-8444-5555555555aa",
 		TargetDeviceName:    "test-linux-host",
@@ -14,7 +14,7 @@ func TestEncodeProcessQueryFrames_AgentTaskAndRemoteDeviceTarget(t *testing.T) {
 
 	top, err := ParseFields(f1)
 	if err != nil {
-		t.Fatalf("f1 파싱 실패: %v", err)
+		t.Fatalf("failed to parse f1: %v", err)
 	}
 	var initBytes []byte
 	for _, f := range top {
@@ -23,7 +23,7 @@ func TestEncodeProcessQueryFrames_AgentTaskAndRemoteDeviceTarget(t *testing.T) {
 		}
 	}
 	if len(initBytes) == 0 {
-		t.Fatal("ProcessQueryInitialRequest가 비어 있습니다")
+		t.Fatal("ProcessQueryInitialRequest is empty")
 	}
 
 	initFields, _ := ParseFields(initBytes)
@@ -57,13 +57,13 @@ func TestEncodeProcessQueryFrames_AgentTaskAndRemoteDeviceTarget(t *testing.T) {
 		}
 	}
 	if featureMode != uint64(FeatureModeJanusRemy) {
-		t.Fatalf("ClientGenerateRequest field 26(user_selected_feature_mode) 불일치: got=%d want=%d", featureMode, FeatureModeJanusRemy)
+		t.Fatalf("ClientGenerateRequest field 26 (user_selected_feature_mode) mismatch: got=%d want=%d", featureMode, FeatureModeJanusRemy)
 	}
 	if !sawAgentChat {
-		t.Fatal("ClientGenerateRequest field 49(is_agent_chat)가 설정되지 않았습니다")
+		t.Fatal("ClientGenerateRequest field 49 (is_agent_chat) is not set")
 	}
 	if len(targetBytes) == 0 {
-		t.Fatal("ClientGenerateRequest field 51(remote_device_target)가 비어 있습니다")
+		t.Fatal("ClientGenerateRequest field 51 (remote_device_target) is empty")
 	}
 
 	targetFields, _ := ParseFields(targetBytes)
@@ -82,17 +82,17 @@ func TestEncodeProcessQueryFrames_AgentTaskAndRemoteDeviceTarget(t *testing.T) {
 		}
 	}
 	if gotID != "11111111-2222-4333-8444-5555555555AA" {
-		t.Fatalf("device_id 불일치: %q", gotID)
+		t.Fatalf("device_id mismatch: %q", gotID)
 	}
 	if gotName != "test-linux-host" || gotToken != "tok-123" || gotType != uint64(RemoteDeviceTypeMacOS) {
-		t.Fatalf("remote_device_target 필드 불일치: name=%q token=%q type=%d", gotName, gotToken, gotType)
+		t.Fatalf("remote_device_target field mismatch: name=%q token=%q type=%d", gotName, gotToken, gotType)
 	}
 }
 
 func TestEncodeProcessQueryFrames_LocalSessionOmitsDeliveryToken(t *testing.T) {
-	meta := EncodeChatRequestMetadata("ko-KR", "Asia/Seoul", "11111111-2222-4333-8444-5555555555aa")
+	meta := EncodeChatRequestMetadata("en-US", "UTC", "11111111-2222-4333-8444-5555555555aa")
 	f1, _, _ := EncodeProcessQueryFrames(meta, ChatQueryParams{
-		Text:                 "로컬 세션 테스트",
+		Text:                 "Local session test",
 		AgentTask:            true,
 		TargetDeviceID:       "11111111-2222-4333-8444-5555555555aa",
 		TargetDeviceName:     "test-linux-host",
@@ -102,7 +102,7 @@ func TestEncodeProcessQueryFrames_LocalSessionOmitsDeliveryToken(t *testing.T) {
 
 	top, err := ParseFields(f1)
 	if err != nil {
-		t.Fatalf("f1 파싱 실패: %v", err)
+		t.Fatalf("failed to parse f1: %v", err)
 	}
 	var targetBytes []byte
 	for _, f := range top {
@@ -129,7 +129,7 @@ func TestEncodeProcessQueryFrames_LocalSessionOmitsDeliveryToken(t *testing.T) {
 		}
 	}
 	if len(targetBytes) == 0 {
-		t.Fatal("remote_device_target가 비어 있습니다")
+		t.Fatal("remote_device_target is empty")
 	}
 	tfs, _ := ParseFields(targetBytes)
 	var sawLocal, sawToken bool
@@ -142,10 +142,10 @@ func TestEncodeProcessQueryFrames_LocalSessionOmitsDeliveryToken(t *testing.T) {
 		}
 	}
 	if !sawLocal {
-		t.Fatal("is_local_session(field 5)가 true로 설정되지 않았습니다")
+		t.Fatal("is_local_session (field 5) was not set to true")
 	}
 	if sawToken {
-		t.Fatal("로컬 세션 모드에서 delivery_token(field 4)이 생략되지 않았습니다")
+		t.Fatal("delivery_token (field 4) was not omitted in local session mode")
 	}
 }
 
@@ -159,27 +159,27 @@ func TestDecodeExecuteRemoteToolsResponse_IsLocalExecution(t *testing.T) {
 
 	ev, err := DecodeExecuteRemoteToolsResponse(resp.Bytes())
 	if err != nil {
-		t.Fatalf("디코딩 실패: %v", err)
+		t.Fatalf("decode failed: %v", err)
 	}
 	if !ev.ConnectAck || !ev.Connected || ev.SessionID != "sess_local" || !ev.IsLocalExecution {
-		t.Fatalf("디코딩 결과 불일치: %+v", ev)
+		t.Fatalf("unexpected decode result: %+v", ev)
 	}
 }
 
 func TestDecodeClientGenerateResponse_StatusAndRemoteDeviceTarget(t *testing.T) {
 	toolCall := NewBuilder()
-	toolCall.AppendString(1, "호스트 이름을 확인합니다")
-	toolCall.AppendString(2, "hostname 실행")
+	toolCall.AppendString(1, "Checking the hostname")
+	toolCall.AppendString(2, "Run hostname")
 	toolCall.AppendString(3, "run_command")
 	toolCall.AppendString(5, "run_command")
 	toolCall.AppendString(10, "tc_1")
 
 	remy := NewBuilder()
 	remy.AppendMessage(1, toolCall.Bytes())
-	remy.AppendString(9, "호스트 확인")
+	remy.AppendString(9, "Check host")
 
 	statusUpd := NewBuilder()
-	statusUpd.AppendString(1, "원격 PC에서 명령 실행 중")
+	statusUpd.AppendString(1, "Running command on remote PC")
 	statusUpd.AppendMessage(13, remy.Bytes())
 
 	savedTarget := NewBuilder()
@@ -192,13 +192,13 @@ func TestDecodeClientGenerateResponse_StatusAndRemoteDeviceTarget(t *testing.T) 
 	genResp.AppendMessage(34, savedTarget.Bytes())
 
 	ch := decodeClientGenerateResponse(genResp.Bytes())
-	if ch.StatusText != "원격 PC에서 명령 실행 중" {
-		t.Fatalf("StatusText 불일치: %q", ch.StatusText)
+	if ch.StatusText != "Running command on remote PC" {
+		t.Fatalf("StatusText mismatch: %q", ch.StatusText)
 	}
 	if ch.TargetDeviceName != "test-linux-host" {
-		t.Fatalf("TargetDeviceName 불일치: %q", ch.TargetDeviceName)
+		t.Fatalf("TargetDeviceName mismatch: %q", ch.TargetDeviceName)
 	}
-	if len(ch.ToolActivities) != 1 || ch.ToolActivities[0].Name != "run_command" || ch.ToolActivities[0].Summary != "hostname 실행" {
-		t.Fatalf("ToolActivities 불일치: %+v", ch.ToolActivities)
+	if len(ch.ToolActivities) != 1 || ch.ToolActivities[0].Name != "run_command" || ch.ToolActivities[0].Summary != "Run hostname" {
+		t.Fatalf("ToolActivities mismatch: %+v", ch.ToolActivities)
 	}
 }

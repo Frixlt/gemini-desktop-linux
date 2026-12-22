@@ -9,6 +9,66 @@ if [[ "${1:-}" == "--full" ]]; then
   RUN_FULL=1
 fi
 
+if command -v rg >/dev/null 2>&1; then
+  HAS_RG=1
+elif command -v grep >/dev/null 2>&1; then
+  HAS_RG=0
+  echo "[WARN] ripgrep (rg) not found; falling back to grep -rnE." >&2
+else
+  echo "[ERROR] Neither rg nor grep is available; cannot run perf-guard checks." >&2
+  exit 2
+fi
+
+search_lines() {
+  local pattern="$1"
+  local path="$2"
+  shift 2
+  if [[ "$HAS_RG" -eq 1 ]]; then
+    rg -n "$pattern" "$path" "$@" || true
+  else
+    local grep_args=(-rnE)
+    while [[ "$#" -gt 0 ]]; do
+      case "$1" in
+        --glob)
+          shift
+          local glob="$1"
+          if [[ "$glob" == \!* ]]; then
+            grep_args+=(--exclude="${glob#!}")
+          else
+            grep_args+=(--include="$glob")
+          fi
+          ;;
+      esac
+      shift || true
+    done
+    grep "${grep_args[@]}" -- "$pattern" "$path" || true
+  fi
+}
+
+search_quiet() {
+  local pattern="$1"
+  local file="$2"
+  if [[ "$HAS_RG" -eq 1 ]]; then
+    rg -q "$pattern" "$file"
+  else
+    grep -qE -- "$pattern" "$file"
+  fi
+}
+
+search_count() {
+  local pattern="$1"
+  local file="$2"
+  if [[ "$HAS_RG" -eq 1 ]]; then
+    local c
+    c="$(rg -c "$pattern" "$file" || true)"
+    echo "${c:-0}"
+  else
+    local c
+    c="$(grep -cE -- "$pattern" "$file" || true)"
+    echo "${c:-0}"
+  fi
+}
+
 violations=0
 
 report_violation() {
@@ -22,64 +82,77 @@ report_violation() {
   violations=$((violations + 1))
 }
 
-# [UI-01] 무필터 event::listen() 금지
-if hits="$(rg -n '\bevent::listen\s*\(' ui/src/ 2>/dev/null || true)" && [[ -n "$hits" ]]; then
-  report_violation "UI-01" "무필터 event::listen() 사용 금지 — event::listen_with로 필요한 이벤트만 필터링하세요." "$hits"
+# [UI-01] Disallow unfiltered event::listen()
+if hits="$(search_lines '\bevent::listen\s*\(' ui/src/)" && [[ -n "$hits" ]]; then
+  report_violation "UI-01" "Unfiltered event::listen() is forbidden — use event::listen_with to filter only the events you need." "$hits"
 fi
 
-# [UI-02] view() 내 대형 본문 문자열 클론 복사 금지
-if hits="$(rg -n 'Message::CopyText\([^)]*(\.raw_text|\.content)\.clone\(\)' ui/src/ 2>/dev/null || true)" && [[ -n "$hits" ]]; then
-  report_violation "UI-02" "CopyText에 raw_text/content 직접 clone 금지 — 인덱스 기반 지연 복사 메시지를 사용하세요." "$hits"
+# [UI-02] Disallow cloning large body strings (raw_text, content, output) directly into CopyText
+if hits="$(search_lines 'Message::CopyText\([^)]*(\.raw_text|\.content|\.output)\.clone\(\)' ui/src/)" && [[ -n "$hits" ]]; then
+  report_violation "UI-02" "Do not clone raw_text/content/output directly into CopyText — use an index-based deferred copy message." "$hits"
 fi
 
-# [UI-03] ui/src/glow.rs의 모든 canvas::Program 구현이 self.cache.draw 사용
-if [[ -f ui/src/glow.rs ]]; then
-  prog_cnt="$(rg -c 'impl<.*>\s+canvas::Program' ui/src/glow.rs 2>/dev/null || echo 0)"
-  cache_cnt="$(rg -c 'self\.cache\.draw\(' ui/src/glow.rs 2>/dev/null || echo 0)"
-  if [[ "$prog_cnt" -gt "$cache_cnt" ]]; then
-    report_violation "UI-03" "ui/src/glow.rs에 canvas::Cache 미적용 canvas::Program이 있습니다 (Program=${prog_cnt}, cache.draw=${cache_cnt})."
+# [UI-03] Every canvas::Program impl in ui/src/**/*.rs must use canvas::Cache (.cache.draw)
+ui03_bad=""
+while IFS= read -r rs_file; do
+  [[ -f "$rs_file" ]] || continue
+  prog_cnt="$(search_count 'impl(<[^>]*>)?[[:space:]]+canvas::Program' "$rs_file")"
+  if [[ "$prog_cnt" -gt 0 ]]; then
+    cache_cnt="$(search_count 'self\.cache\.draw\(' "$rs_file")"
+    if [[ "$prog_cnt" -gt "$cache_cnt" ]]; then
+      ui03_bad+="${rs_file}: Program=${prog_cnt}, cache.draw=${cache_cnt}"$'\n'
+    fi
   fi
+done < <(find ui/src -type f -name '*.rs')
+if [[ -n "$ui03_bad" ]]; then
+  report_violation "UI-03" "Found canvas::Program without canvas::Cache (self.cache.draw) in ui/src/." "${ui03_bad%$'\n'}"
 fi
 
-# [UI-04] ui/src/icons.rs에서 OnceLock 캐시 외 svg::Handle::from_memory 직접 호출 증가 방지
+# [UI-04] Prevent growth of direct svg::Handle::from_memory calls across ui/src/*.rs
+if hits="$(search_lines 'svg::Handle::from_memory\(' ui/src/ --glob '!icons.rs')" && [[ -n "$hits" ]]; then
+  report_violation "UI-04" "svg::Handle::from_memory() is forbidden outside static OnceLock caches in ui/src/icons.rs." "$hits"
+fi
 if [[ -f ui/src/icons.rs ]]; then
-  svg_mem_cnt="$(rg -c 'svg::Handle::from_memory\(' ui/src/icons.rs 2>/dev/null || echo 0)"
+  svg_mem_cnt="$(search_count 'svg::Handle::from_memory\(' ui/src/icons.rs)"
   if [[ "$svg_mem_cnt" -gt 2 ]]; then
-    hits="$(rg -n 'svg::Handle::from_memory\(' ui/src/icons.rs 2>/dev/null || true)"
-    report_violation "UI-04" "ui/src/icons.rs에 정적 캐시 외 svg::Handle::from_memory 호출이 늘었습니다 (허용 2건, 현재 ${svg_mem_cnt}건)." "$hits"
+    hits="$(search_lines 'svg::Handle::from_memory\(' ui/src/icons.rs)"
+    report_violation "UI-04" "ui/src/icons.rs has extra svg::Handle::from_memory calls outside static caches (allowed: 2, current: ${svg_mem_cnt})." "$hits"
   fi
 fi
 
-# [UI-05] markdown_view::view 팔레트 참조 전달 유지
-if [[ -f ui/src/markdown_view.rs ]]; then
-  if ! rg -q 'palette:\s*&'\''a\s+AppTheme' ui/src/markdown_view.rs; then
-    report_violation "UI-05" "ui/src/markdown_view.rs의 view()는 palette: &'a AppTheme 참조 전달을 유지해야 합니다."
+# [UI-05] Keep passing palette by reference to markdown_view::view
+if [[ -d ui/src/markdown_view ]]; then
+  if ! search_quiet 'palette:\s*&'\''a\s+AppTheme' ui/src/markdown_view/; then
+    report_violation "UI-05" "ui/src/markdown_view/ view() must keep passing palette: &'a AppTheme by reference."
   fi
 fi
 
-# [UI-06] view() 경로 내 self.palette.clone() 프레임 할당 금지
-if hits="$(rg -n 'self\.palette\.clone\(\)' ui/src/ 2>/dev/null || true)" && [[ -n "$hits" ]]; then
-  report_violation "UI-06" "self.palette.clone() 금지 — 필요한 Color 필드만 복사하거나 AppTheme::subtle_scrollable_style_with_fg를 사용하세요." "$hits"
+# [UI-06] Disallow per-frame self.palette.clone() or local palette.clone() allocations in view() paths
+if hits="$(search_lines '\bpalette\.clone\(\)' ui/src/)" && [[ -n "$hits" ]]; then
+  report_violation "UI-06" "palette.clone() is forbidden — copy only needed Color fields or use AppTheme::subtle_scrollable_style_with_fg." "$hits"
 fi
 
-# [GO-01] internal/ 전역에서 공용 클라이언트 생성자 외 임시 &http.Client{} 생성 금지
-if hits="$(rg -n '&http\.Client\{' internal/ --glob '!client.go' --glob '!watcher.go' --glob '!executor.go' --glob '!upload.go' --glob '!oauth.go' --glob '!*_test.go' 2>/dev/null || true)" && [[ -n "$hits" ]]; then
-  report_violation "GO-01" "핸들러/메서드 내 임시 &http.Client{} 생성 금지 — 공용 http.Client 풀을 재사용하세요." "$hits"
+# [GO-01] Disallow ad-hoc &http.Client{} construction outside shared client constructors in internal/
+if hits="$(search_lines '&http\.Client\{' internal/ --glob '!client.go' --glob '!watcher.go' --glob '!executor.go' --glob '!upload.go' --glob '!oauth.go' --glob '!*_test.go')" && [[ -n "$hits" ]]; then
+  report_violation "GO-01" "Do not construct ad-hoc &http.Client{} inside handlers/methods — reuse the shared http.Client pool." "$hits"
 fi
 
-# [GO-02] internal/robin·internal/localapi에서 client.go 외 scotty.NewUploader() 직접 생성 금지
-if hits="$(rg -n 'scotty\.NewUploader\(' internal/robin/ internal/localapi/ --glob '!client.go' --glob '!*_test.go' 2>/dev/null || true)" && [[ -n "$hits" ]]; then
-  report_violation "GO-02" "임시 scotty.NewUploader() 생성 금지 — robin.Client.getUploader()를 재사용하세요." "$hits"
+# [GO-02] Disallow direct scotty.NewUploader() calls outside client.go in internal/robin and internal/localapi
+if hits="$(search_lines 'scotty\.NewUploader\(' internal/robin/ --glob '!client.go' --glob '!*_test.go')" && [[ -n "$hits" ]]; then
+  report_violation "GO-02" "Do not construct ad-hoc scotty.NewUploader() — reuse robin.Client.getUploader()." "$hits"
+fi
+if hits="$(search_lines 'scotty\.NewUploader\(' internal/localapi/ --glob '!client.go' --glob '!*_test.go')" && [[ -n "$hits" ]]; then
+  report_violation "GO-02" "Do not construct ad-hoc scotty.NewUploader() — reuse robin.Client.getUploader()." "$hits"
 fi
 
-# [GO-03] SSE 경량 증분 전송(compactStreamChunk) 유지
+# [GO-03] Preserve lightweight incremental SSE streaming (compactStreamChunk)
 if [[ -f internal/localapi/server.go ]]; then
-  if ! rg -q 'compactStreamChunk\(' internal/localapi/server.go; then
-    report_violation "GO-03" "internal/localapi/server.go에 SSE 증분 전송(compactStreamChunk)이 누락되었습니다."
+  if ! search_quiet 'compactStreamChunk\(' internal/localapi/server.go; then
+    report_violation "GO-03" "internal/localapi/server.go is missing incremental SSE streaming (compactStreamChunk)."
   fi
 fi
 
-# [GO-04] 와이어 hex 덤프 로그(hex=%x)는 직전 문맥(해당 줄 포함 위 6줄)에 GEMINI_DEBUG_WIRE 가드 필수
+# [GO-04] Wire hex dump logs (hex=%x) require a GEMINI_DEBUG_WIRE guard within the preceding context (6 lines including the current line)
 go04_hits=""
 while IFS=: read -r f lineno _rest; do
   [[ -z "$f" || -z "$lineno" ]] && continue
@@ -88,17 +161,17 @@ while IFS=: read -r f lineno _rest; do
   if ! grep -Eiq 'GEMINI_DEBUG_WIRE|debugWire' <<<"$ctx"; then
     go04_hits+="${f}:${lineno}: $(sed -n "${lineno}p" "$f")"$'\n'
   fi
-done < <(rg -n 'hex=%x' internal/ --glob '!*_test.go' 2>/dev/null || true)
+done < <(search_lines 'hex=%x' internal/ --glob '!*_test.go')
 if [[ -n "$go04_hits" ]]; then
-  report_violation "GO-04" "직전 문맥(6줄 이내)에 GEMINI_DEBUG_WIRE 가드가 없는 hex=%x 와이어 로그가 있습니다." "${go04_hits%$'\n'}"
+  report_violation "GO-04" "Found hex=%x wire log without a GEMINI_DEBUG_WIRE guard within the preceding 6 lines." "${go04_hits%$'\n'}"
 fi
 
 if [[ "$violations" -gt 0 ]]; then
-  echo "성능 가드 위반 ${violations}건이 감지되었습니다." >&2
+  echo "Detected ${violations} perf-guard violation(s)." >&2
   exit 1
 fi
 
-echo "[OK] 정적 성능 회귀 가드 10개 항목 통과"
+echo "[OK] All 10 static performance regression guards passed"
 
 if [[ "$RUN_FULL" -eq 1 ]]; then
   echo "[1/4] go vet ./..."
@@ -109,5 +182,5 @@ if [[ "$RUN_FULL" -eq 1 ]]; then
   cargo test --manifest-path ui/Cargo.toml
   echo "[4/4] cargo clippy --all-targets -- -D warnings"
   cargo clippy --manifest-path ui/Cargo.toml --all-targets -- -D warnings
-  echo "[OK] 전체 검증 통과"
+  echo "[OK] Full verification passed"
 fi

@@ -4,7 +4,7 @@ import "testing"
 
 func TestEncodeDecodeGetMonothreadConversation(t *testing.T) {
 	metaB := NewBuilder()
-	metaB.AppendString(7, "ko-KR")
+	metaB.AppendString(7, "en-US")
 	meta := metaB.Bytes()
 
 	req := EncodeGetMonothreadConversationRequest(meta, "c_mono_1", 25, "tok_prev", true)
@@ -31,7 +31,7 @@ func TestEncodeDecodeGetMonothreadConversation(t *testing.T) {
 		t.Fatalf("unexpected encoded request: id=%q size=%d tok=%q clusters=%v", gotID, gotSize, gotTok, gotClusters)
 	}
 
-	// 합성 응답 디코딩 검증
+	// Verify synthetic response decoding
 	tsB := NewBuilder()
 	tsB.AppendInt64(1, 1797400000)
 	ts := tsB.Bytes()
@@ -76,7 +76,7 @@ func TestEncodeDecodeGetMonothreadConversation(t *testing.T) {
 
 func TestVegaTasksAndRunsCodec(t *testing.T) {
 	metaB := NewBuilder()
-	metaB.AppendString(7, "ko-KR")
+	metaB.AppendString(7, "en-US")
 	meta := metaB.Bytes()
 
 	// ListVegaTasks
@@ -212,7 +212,7 @@ func TestVegaTasksAndRunsCodec(t *testing.T) {
 
 func TestChatQueryParamsAgentDirectMessage(t *testing.T) {
 	metaB := NewBuilder()
-	metaB.AppendString(7, "ko-KR")
+	metaB.AppendString(7, "en-US")
 	meta := metaB.Bytes()
 
 	f1, _, _ := EncodeProcessQueryFrames(meta, ChatQueryParams{

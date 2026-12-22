@@ -1,6 +1,6 @@
 name: Claude
 
-# @claude 멘션으로 Claude Code 를 호출한다. 저장소 소유자만 호출 가능.
+# Invokes Claude Code via @claude mention. Only callable by the repository owner.
 on:
   issue_comment:
     types: [created]
@@ -11,15 +11,15 @@ on:
   issues:
     types: [opened, assigned]
 
-# 같은 이슈/PR 에서 동시에 여러 번 돌지 않게 한다.
+# Prevent concurrent runs on the same issue/PR.
 concurrency:
   group: claude-${{ github.event.issue.number || github.event.pull_request.number }}
   cancel-in-progress: false
 
 jobs:
   claude:
-    # 1차 잠금: 트리거한 사람이 저장소 소유자일 때만 러너를 띄운다.
-    # (액션 자체도 쓰기 권한 없는 사용자·봇을 거부한다 — 2차 잠금)
+    # First guard: only spin up a runner when triggered by the repository owner.
+    # (The action itself also rejects users and bots without write access — second guard.)
     if: >-
       github.actor == github.repository_owner && (
         (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@claude')) ||
@@ -34,13 +34,13 @@ jobs:
       pull-requests: write
       issues: write
       id-token: write
-      actions: read   # PR 의 CI 결과를 읽게 한다
+      actions: read   # Allows reading CI results for the PR
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 1
 
-      # ci.yml 과 같은 툴체인 — Claude 가 perf-guard·vet·test·clippy 를 직접 돌려 검증한다.
+      # Same toolchain as ci.yml — Claude runs perf-guard, vet, test, and clippy directly to verify.
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -59,7 +59,7 @@ jobs:
       - uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          # 모델·사고 레벨·턴 수 제한. Gemini OAuth 자격 증명은 일부러 넘기지 않는다.
+          # Model, effort level, and turn cap. Gemini OAuth credentials are intentionally omitted.
           claude_args: |
             --model opus
             --effort high

@@ -25,68 +25,68 @@ func TestApplyMCPSetArgs(t *testing.T) {
 		"--temporary=true",
 	})
 	if err != nil {
-		t.Fatalf("applyMCPSetArgs 실패: %v", err)
+		t.Fatalf("applyMCPSetArgs failed: %v", err)
 	}
 	if !changed || setModel != "gemini-3-pro" {
-		t.Fatalf("예상 changed=true, setModel=gemini-3-pro, got=%v, %q", changed, setModel)
+		t.Fatalf("expected changed=true, setModel=gemini-3-pro, got=%v, %q", changed, setModel)
 	}
 
 	b := cfg.GetMCPBridge()
 	if b.DefaultModel != "gemini-3-pro" || b.DefaultThinkingLevel != "high" || b.DefaultDeviceID != "dev-other" {
-		t.Fatalf("설정 값 불일치: %+v", b)
+		t.Fatalf("config values mismatch: %+v", b)
 	}
 	if b.EffectiveAgentTask() {
-		t.Fatal("agent_task가 false여야 합니다")
+		t.Fatal("expected agent_task to be false")
 	}
 	if !b.DefaultTemporary {
-		t.Fatal("temporary가 true여야 합니다")
+		t.Fatal("expected temporary to be true")
 	}
 
-	// auto / local / reset 동작 검증
+	// Verify auto / local / reset behavior
 	_, _, err = applyMCPSetArgs(cfg, []string{"--model", "auto", "--thinking", "auto", "--device", "local"})
 	if err != nil {
-		t.Fatalf("auto/local 해제 실패: %v", err)
+		t.Fatalf("auto/local clear failed: %v", err)
 	}
 	b = cfg.GetMCPBridge()
 	if b.DefaultModel != "" || b.DefaultThinkingLevel != "" || b.DefaultDeviceID != "" {
-		t.Fatalf("auto/local 해제 실패: %+v", b)
+		t.Fatalf("auto/local clear failed: %+v", b)
 	}
 
 	_, _, err = applyMCPSetArgs(cfg, []string{"--reset"})
 	if err != nil {
-		t.Fatalf("reset 실패: %v", err)
+		t.Fatalf("reset failed: %v", err)
 	}
 	b = cfg.GetMCPBridge()
 	if !b.EffectiveAgentTask() || b.DefaultTemporary {
-		t.Fatalf("reset 후 기본값 불일치: %+v", b)
+		t.Fatalf("defaults mismatch after reset: %+v", b)
 	}
 }
 
 func TestApplyMCPSetArgsValidation(t *testing.T) {
 	cfg := &config.Config{}
 	if _, _, err := applyMCPSetArgs(cfg, []string{"--thinking", "ultra"}); err == nil {
-		t.Fatal("잘못된 thinking level에 오류가 발생해야 합니다")
+		t.Fatal("expected error for invalid thinking level")
 	}
 	if _, _, err := applyMCPSetArgs(cfg, []string{"--agent-task", "maybe"}); err == nil {
-		t.Fatal("잘못된 bool 값에 오류가 발생해야 합니다")
+		t.Fatal("expected error for invalid bool value")
 	}
 }
 
 func TestReadImportTokenArgAndStdin(t *testing.T) {
 	tok, err := readImportToken([]string{"direct-tok"}, strings.NewReader("ignored"))
 	if err != nil || tok != "direct-tok" {
-		t.Fatalf("인자 토큰 읽기 실패: tok=%q err=%v", tok, err)
+		t.Fatalf("failed reading token from arg: tok=%q err=%v", tok, err)
 	}
 	tok, err = readImportToken([]string{"-"}, strings.NewReader("  stdin-dash-tok\n"))
 	if err != nil || tok != "stdin-dash-tok" {
-		t.Fatalf("'-' stdin 토큰 읽기 실패: tok=%q err=%v", tok, err)
+		t.Fatalf("failed reading token from '-' stdin: tok=%q err=%v", tok, err)
 	}
 	tok, err = readImportToken(nil, strings.NewReader("stdin-omit-tok\n"))
 	if err != nil || tok != "stdin-omit-tok" {
-		t.Fatalf("인자 생략 stdin 토큰 읽기 실패: tok=%q err=%v", tok, err)
+		t.Fatalf("failed reading token from omitted-arg stdin: tok=%q err=%v", tok, err)
 	}
 	if _, err := readImportToken(nil, strings.NewReader("   \n")); err == nil {
-		t.Fatal("빈 stdin 입력은 오류를 반환해야 합니다")
+		t.Fatal("empty stdin input should return an error")
 	}
 }
 
@@ -96,43 +96,43 @@ func TestConnectedFolderAddValidateAndRemove(t *testing.T) {
 
 	dir := filepath.Join(fakeHome, "work")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatalf("디렉터리 생성 실패: %v", err)
+		t.Fatalf("failed to create directory: %v", err)
 	}
 	regularFile := filepath.Join(fakeHome, "file.txt")
 	if err := os.WriteFile(regularFile, []byte("hi"), 0o600); err != nil {
-		t.Fatalf("파일 생성 실패: %v", err)
+		t.Fatalf("failed to create file: %v", err)
 	}
 
 	cfg := &config.Config{}
 
-	// 미존재 경로 및 일반 파일 거부
+	// Reject nonexistent paths and regular files
 	if _, _, err := addConnectedFolder(cfg, filepath.Join(fakeHome, "missing")); err == nil {
-		t.Fatal("존재하지 않는 경로는 거부되어야 합니다")
+		t.Fatal("nonexistent path should be rejected")
 	}
 	if _, _, err := addConnectedFolder(cfg, regularFile); err == nil {
-		t.Fatal("일반 파일 경로는 거부되어야 합니다")
+		t.Fatal("regular file path should be rejected")
 	}
 
-	// ~ 확장 추가 및 중복 감지
+	// Add with ~ expansion and detect duplicates
 	abs, added, err := addConnectedFolder(cfg, "~/work")
 	if err != nil || !added || abs != dir {
-		t.Fatalf("~ 확장 폴더 추가 실패: abs=%q added=%v err=%v", abs, added, err)
+		t.Fatalf("failed adding folder with ~ expansion: abs=%q added=%v err=%v", abs, added, err)
 	}
 	if _, addedAgain, err := addConnectedFolder(cfg, dir); err != nil || addedAgain {
-		t.Fatalf("중복 폴더 추가는 added=false여야 합니다: added=%v err=%v", addedAgain, err)
+		t.Fatalf("adding duplicate folder should return added=false: added=%v err=%v", addedAgain, err)
 	}
 
-	// 미존재 항목 제거 시 removed=false 반환
+	// Removing nonexistent entry returns removed=false
 	if _, removed := removeConnectedFolder(cfg, filepath.Join(fakeHome, "not-added")); removed {
-		t.Fatal("등록되지 않은 폴더 제거는 removed=false여야 합니다")
+		t.Fatal("removing unregistered folder should return removed=false")
 	}
 	if len(cfg.ConnectedFolders) != 1 {
-		t.Fatalf("기존 폴더가 유지되어야 합니다: %v", cfg.ConnectedFolders)
+		t.Fatalf("existing folder should be preserved: %v", cfg.ConnectedFolders)
 	}
 
-	// 등록된 항목 제거 성공
+	// Removing registered entry succeeds
 	if _, removed := removeConnectedFolder(cfg, "~/work"); !removed || len(cfg.ConnectedFolders) != 0 {
-		t.Fatalf("폴더 제거 실패: removed=%v folders=%v", removed, cfg.ConnectedFolders)
+		t.Fatalf("failed removing folder: removed=%v folders=%v", removed, cfg.ConnectedFolders)
 	}
 }
 
@@ -140,13 +140,100 @@ func TestUsageTextMatchesActualToolsAndCommands(t *testing.T) {
 	txt := usageText()
 	wantCount := strconv.Itoa(len(tools.NewExecutor(nil, nil, nil, nil).Declarations()))
 	for _, want := range []string{
-		wantCount + "개 로컬 도구",
-		"로컬 도구(" + wantCount + "종)",
+		wantCount + " local tools",
+		"local tool (" + wantCount + " total)",
 		"mcp [show|set|models|usage]",
 		"import-token [<token>|-]",
 	} {
 		if !strings.Contains(txt, want) {
-			t.Fatalf("usageText에 %q가 포함되어야 합니다:\n%s", want, txt)
+			t.Fatalf("expected usageText to contain %q:\n%s", want, txt)
 		}
+	}
+}
+
+func TestStripProfileFlag(t *testing.T) {
+	cases := []struct {
+		name        string
+		args        []string
+		wantProfile string
+		wantArgs    []string
+		wantErr     bool
+	}{
+		{
+			name:        "global --profile before subcommand",
+			args:        []string{"--profile", "work", "status"},
+			wantProfile: "work",
+			wantArgs:    []string{"status"},
+		},
+		{
+			name:        "global -p before ask prompt containing -p",
+			args:        []string{"-p", "work", "ask", "explain -p foo"},
+			wantProfile: "work",
+			wantArgs:    []string{"ask", "explain -p foo"},
+		},
+		{
+			name:        "post-subcommand --profile stops at positional prompt",
+			args:        []string{"ask", "--profile", "work", "explain", "-p", "foo"},
+			wantProfile: "work",
+			wantArgs:    []string{"ask", "explain", "-p", "foo"},
+		},
+		{
+			name:        "stops at double dash after subcommand",
+			args:        []string{"ask", "--", "--profile", "foo"},
+			wantProfile: "",
+			wantArgs:    []string{"ask", "--", "--profile", "foo"},
+		},
+		{
+			name:        "stops at double dash before subcommand",
+			args:        []string{"--", "--profile", "foo"},
+			wantProfile: "",
+			wantArgs:    []string{"--", "--profile", "foo"},
+		},
+		{
+			name:    "rejects empty --profile=",
+			args:    []string{"--profile=", "status"},
+			wantErr: true,
+		},
+		{
+			name:    "rejects whitespace --profile=",
+			args:    []string{"--profile=   ", "status"},
+			wantErr: true,
+		},
+		{
+			name:    "rejects empty --profile value",
+			args:    []string{"--profile", "", "status"},
+			wantErr: true,
+		},
+		{
+			name:    "rejects trailing -p",
+			args:    []string{"-p"},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotArgs, gotProfile, err := stripProfileFlag(tc.args)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error for args=%v, got profile=%q out=%v", tc.args, gotProfile, gotArgs)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error for args=%v: %v", tc.args, err)
+			}
+			if gotProfile != tc.wantProfile {
+				t.Fatalf("profile mismatch: got=%q want=%q", gotProfile, tc.wantProfile)
+			}
+			if len(gotArgs) != len(tc.wantArgs) {
+				t.Fatalf("args length mismatch: got=%v want=%v", gotArgs, tc.wantArgs)
+			}
+			for i := range gotArgs {
+				if gotArgs[i] != tc.wantArgs[i] {
+					t.Fatalf("args[%d] mismatch: got=%v want=%v", i, gotArgs, tc.wantArgs)
+				}
+			}
+		})
 	}
 }

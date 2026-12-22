@@ -9,8 +9,14 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/binary"
-	"errors"
 	"fmt"
+	"github.com/sam/gemini-remote-linux/internal/auth"
+	"github.com/sam/gemini-remote-linux/internal/config"
+	"github.com/sam/gemini-remote-linux/internal/mcp"
+	"github.com/sam/gemini-remote-linux/internal/proto"
+	"github.com/sam/gemini-remote-linux/internal/scotty"
+	"github.com/sam/gemini-remote-linux/internal/tools"
+	"golang.org/x/net/http2"
 	"io"
 	"net"
 	"net/http"
@@ -19,31 +25,74 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"golang.org/x/net/http/httpproxy"
-	"golang.org/x/net/http2"
-
-	"github.com/sam/gemini-remote-linux/internal/auth"
-	"github.com/sam/gemini-remote-linux/internal/config"
-	"github.com/sam/gemini-remote-linux/internal/mcp"
-	"github.com/sam/gemini-remote-linux/internal/proto"
-	"github.com/sam/gemini-remote-linux/internal/scotty"
-	"github.com/sam/gemini-remote-linux/internal/tools"
 )
+
+func NewClient(cfg *config.Config, authMgr *auth.Manager, executor *tools.Executor, mcpReg *mcp.Registry) *Client {
+	proxyFn := config.ProxyFunc()
+	tr := newH2Transport(proxyFn)
+	sharedHTTPTransport := &http.Transport{
+		Proxy:               proxyFn,
+		MaxIdleConns:        32,
+		MaxIdleConnsPerHost: 8,
+		IdleConnTimeout:     90 * time.Second,
+	}
+	return &Client{
+		cfg:      cfg,
+		authMgr:  authMgr,
+		executor: executor,
+		mcpReg:   mcpReg,
+		h2Client: &http.Client{Transport: tr},
+		httpClient: &http.Client{
+			Timeout:   10 * time.Second,
+			Transport: sharedHTTPTransport,
+		},
+		imageClient: &http.Client{
+			Timeout:       12 * time.Second,
+			Transport:     sharedHTTPTransport,
+			CheckRedirect: checkGoogleImageRedirect,
+		},
+		uploader:  scotty.NewUploader(),
+		sessionID: newUUID(),
+	}
+}
+
+func (c *Client) getHTTPClient() *http.Client {
+	if c.httpClient != nil {
+		return c.httpClient
+	}
+	return &http.Client{Timeout: 10 * time.Second}
+}
+
+func (c *Client) getImageClient() *http.Client {
+	if c.imageClient != nil {
+		return c.imageClient
+	}
+	return &http.Client{
+		Timeout:       12 * time.Second,
+		CheckRedirect: checkGoogleImageRedirect,
+	}
+}
+
+func (c *Client) getUploader() *scotty.Uploader {
+	if c.uploader != nil {
+		return c.uploader
+	}
+	return scotty.NewUploader()
+}
 
 const (
-	DefaultHost       = "robinfrontend-pa.googleapis.com"
-	BundleID          = "com.google.GeminiMacOS"
-	AppVersion        = "1.156.8.1774"
-	PathRegister      = "/assistant.mobile.robin.notify.GeminiNotifyService/RegisterDevice"
-	PathUnregister    = "/assistant.mobile.robin.notify.GeminiNotifyService/UnregisterDevice"
-	PathListDevices   = "/assistant.mobile.robin.notify.GeminiNotifyService/ListDevices"
-	PathExecuteTools  = "/assistant.mobile.robin.notify.GeminiNotifyService/ExecuteRemoteTools"
-	PathPresence      = "/assistant.mobile.robin.RobinService/ReportClientPresence"
+	DefaultHost      = "robinfrontend-pa.googleapis.com"
+	BundleID         = "com.google.GeminiMacOS"
+	AppVersion       = "1.159.4.1815"
+	PathRegister     = "/assistant.mobile.robin.notify.GeminiNotifyService/RegisterDevice"
+	PathUnregister   = "/assistant.mobile.robin.notify.GeminiNotifyService/UnregisterDevice"
+	PathListDevices  = "/assistant.mobile.robin.notify.GeminiNotifyService/ListDevices"
+	PathExecuteTools = "/assistant.mobile.robin.notify.GeminiNotifyService/ExecuteRemoteTools"
+	PathPresence     = "/assistant.mobile.robin.RobinService/ReportClientPresence"
 )
 
-// ttlCallCache는 단일 값에 대한 짧은 TTL 캐시와 동시 호출(in-flight) 병합을 제공한다.
-// 세대 카운터(gen)를 통해 Invalidate() 이후 구세대 in-flight 응답이 캐시를 재오염시키는 것을 방지한다.
+// ttlCallCache provides a short TTL cache and in-flight call coalescing for a single value.
+// A generation counter (gen) prevents stale in-flight responses from repopulating the cache after Invalidate().
 type ttlCallCache[T any] struct {
 	mu       sync.Mutex
 	gen      uint64
@@ -119,7 +168,7 @@ func (tc *ttlCallCache[T]) Invalidate() {
 	tc.mu.Unlock()
 }
 
-// Client는 robinfrontend-pa.googleapis.com gRPC/HTTP2 클라이언트다.
+// Client is a gRPC/HTTP2 client for robinfrontend-pa.googleapis.com.
 type Client struct {
 	cfg         *config.Config
 	authMgr     *auth.Manager
@@ -131,7 +180,7 @@ type Client struct {
 	uploader    *scotty.Uploader
 	sessionID   string
 
-	// 테스트 주입용 스트림 엔드포인트·인증·타이밍 오버라이드 (0/빈 값이면 프로덕션 기본값 사용)
+	// Stream endpoint, auth, and timing overrides for test injection (zero/empty values use production defaults).
 	remoteToolEndpoint      string
 	accessTokenFn           func(ctx context.Context) (string, error)
 	rolloverInterval        time.Duration
@@ -148,37 +197,17 @@ type Client struct {
 	devicesCache     ttlCallCache[[]proto.RegisteredDeviceSummary]
 }
 
-// proxyFuncFromEnv returns a proxy resolver honoring HTTP_PROXY, HTTPS_PROXY,
-// NO_PROXY (and lowercase variants), falling back to ALL_PROXY / all_proxy
-// when scheme-specific proxy variables are unset.
+// proxyFuncFromEnv returns the active proxy resolver (native config proxy when enabled,
+// otherwise honoring HTTP_PROXY, HTTPS_PROXY, NO_PROXY, and ALL_PROXY).
 func proxyFuncFromEnv() func(*http.Request) (*url.URL, error) {
-	cfg := httpproxy.FromEnvironment()
-	allProxy := strings.TrimSpace(os.Getenv("ALL_PROXY"))
-	if allProxy == "" {
-		allProxy = strings.TrimSpace(os.Getenv("all_proxy"))
-	}
-	if allProxy != "" {
-		if cfg.HTTPProxy == "" {
-			cfg.HTTPProxy = allProxy
-		}
-		if cfg.HTTPSProxy == "" {
-			cfg.HTTPSProxy = allProxy
-		}
-	}
-	fn := cfg.ProxyFunc()
-	return func(req *http.Request) (*url.URL, error) {
-		if req == nil || req.URL == nil {
-			return nil, nil
-		}
-		return fn(req.URL)
-	}
+	return config.ProxyFunc()
 }
 
 func newH2Transport(proxyFn func(*http.Request) (*url.URL, error)) *http.Transport {
 	tr := &http.Transport{
 		Proxy: proxyFn,
 		DialContext: (&net.Dialer{
-			Timeout:   15 * time.Second,
+			Timeout:   20 * time.Second,
 			KeepAlive: 30 * time.Second,
 		}).DialContext,
 		TLSClientConfig: &tls.Config{
@@ -188,67 +217,40 @@ func newH2Transport(proxyFn func(*http.Request) (*url.URL, error)) *http.Transpo
 		ForceAttemptHTTP2:   true,
 		MaxIdleConns:        16,
 		MaxIdleConnsPerHost: 8,
-		IdleConnTimeout:     90 * time.Second,
-		TLSHandshakeTimeout: 15 * time.Second,
+		IdleConnTimeout:     60 * time.Second,
+		TLSHandshakeTimeout: 25 * time.Second,
 	}
 	if h2Tr, err := http2.ConfigureTransports(tr); err == nil {
-		h2Tr.ReadIdleTimeout = 30 * time.Second
+		h2Tr.ReadIdleTimeout = 20 * time.Second
 		h2Tr.PingTimeout = 15 * time.Second
 	}
 	return tr
 }
 
-func NewClient(cfg *config.Config, authMgr *auth.Manager, executor *tools.Executor, mcpReg *mcp.Registry) *Client {
-	proxyFn := proxyFuncFromEnv()
-	tr := newH2Transport(proxyFn)
-	sharedHTTPTransport := &http.Transport{
-		Proxy:               proxyFn,
-		MaxIdleConns:        32,
-		MaxIdleConnsPerHost: 8,
-		IdleConnTimeout:     90 * time.Second,
+// CloseIdleConnections flushes pooled connections so updated proxy settings take effect immediately.
+func (c *Client) CloseIdleConnections() {
+	if c == nil {
+		return
 	}
-	return &Client{
-		cfg:      cfg,
-		authMgr:  authMgr,
-		executor: executor,
-		mcpReg:   mcpReg,
-		h2Client: &http.Client{Transport: tr},
-		httpClient: &http.Client{
-			Timeout:   10 * time.Second,
-			Transport: sharedHTTPTransport,
-		},
-		imageClient: &http.Client{
-			Timeout:       12 * time.Second,
-			Transport:     sharedHTTPTransport,
-			CheckRedirect: checkGoogleImageRedirect,
-		},
-		uploader:  scotty.NewUploader(),
-		sessionID: newUUID(),
+	if c.h2Client != nil {
+		c.h2Client.CloseIdleConnections()
 	}
-}
-
-func (c *Client) getHTTPClient() *http.Client {
 	if c.httpClient != nil {
-		return c.httpClient
+		c.httpClient.CloseIdleConnections()
 	}
-	return &http.Client{Timeout: 10 * time.Second}
-}
-
-func (c *Client) getImageClient() *http.Client {
 	if c.imageClient != nil {
-		return c.imageClient
+		c.imageClient.CloseIdleConnections()
 	}
-	return &http.Client{
-		Timeout:       12 * time.Second,
-		CheckRedirect: checkGoogleImageRedirect,
+	if c.uploader != nil {
+		c.uploader.CloseIdleConnections()
+	}
+	if c.authMgr != nil {
+		c.authMgr.CloseIdleConnections()
 	}
 }
 
-func (c *Client) getUploader() *scotty.Uploader {
-	if c.uploader != nil {
-		return c.uploader
-	}
-	return scotty.NewUploader()
+func detectAttachmentMimeType(fileName string, data []byte) string {
+	return scotty.DetectMimeType(fileName, data)
 }
 
 func newUUID() string {
@@ -269,7 +271,7 @@ func (c *Client) grpcErrorPrefix(scope string) string {
 	case strings.HasPrefix(loc, "ru"):
 		return "Ошибка " + scope + "gRPC"
 	case strings.HasPrefix(loc, "ko"):
-		return scope + "gRPC 오류"
+		return scope + "gRPC error"
 	default:
 		return scope + "gRPC error"
 	}
@@ -295,7 +297,7 @@ func isDebugWireEnabled() bool {
 	return os.Getenv("GEMINI_DEBUG_WIRE") == "1"
 }
 
-// FrameGRPC는 Protobuf 바이트 앞에 5바이트 gRPC Length-Prefixed-Message 헤더를 붙인다.
+// FrameGRPC prepends the 5-byte gRPC Length-Prefixed-Message header to Protobuf bytes.
 func FrameGRPC(payload []byte) []byte {
 	frame := make([]byte, 5+len(payload))
 	frame[0] = 0 // uncompressed
@@ -304,20 +306,49 @@ func FrameGRPC(payload []byte) []byte {
 	return frame
 }
 
-const maxGRPCFrameSize = 64 * 1024 * 1024
+const (
+	maxGRPCFrameSize         = 64 * 1024 * 1024
+	maxHTTPResponseBodyBytes = 32 << 20 // 32 MiB
+	maxDrainEOFBytes         = 4 * 1024 * 1024
+)
 
-func readLimitedDecompressed(r io.Reader) ([]byte, bool, error) {
-	decomp, err := io.ReadAll(io.LimitReader(r, maxGRPCFrameSize+1))
-	if err != nil {
-		return nil, false, err
+func readLimitedBody(r io.Reader, limit int64) ([]byte, error) {
+	if limit <= 0 {
+		limit = maxHTTPResponseBodyBytes
 	}
-	if len(decomp) > maxGRPCFrameSize {
-		return nil, true, fmt.Errorf("압축 해제된 gRPC 프레임이 최대 크기(%d바이트)를 초과했습니다", maxGRPCFrameSize)
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return data, err
+	}
+	if int64(len(data)) > limit {
+		return data[:limit], fmt.Errorf("HTTP response body exceeds %d bytes", limit)
+	}
+	return data, nil
+}
+
+func readLimitedDecompressed(r io.Reader, limit int) ([]byte, bool, error) {
+	if limit <= 0 {
+		return nil, true, fmt.Errorf("decompressed gRPC frame exceeds max size (%d bytes)", maxGRPCFrameSize)
+	}
+	decomp, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
+	if err != nil {
+		return decomp, false, err
+	}
+	if len(decomp) > limit {
+		return nil, true, fmt.Errorf("decompressed gRPC frame exceeds max size (%d bytes)", maxGRPCFrameSize)
 	}
 	return decomp, false, nil
 }
 
-// ReadGRPCFrame은 io.Reader에서 단일 gRPC 프레임을 읽고 압축(flag=1) 시 자동 해제한다.
+func hasGzipHeader(buf []byte) bool {
+	return len(buf) >= 2 && buf[0] == 0x1f && buf[1] == 0x8b
+}
+
+func hasZlibHeader(buf []byte) bool {
+	return len(buf) >= 2 && (buf[0]&0x0f) == 8 && (buf[0]>>4) <= 7 && ((int(buf[0])<<8)+int(buf[1]))%31 == 0
+}
+
+// ReadGRPCFrame reads a single gRPC frame from io.Reader and automatically decompresses it when compressed (flag=1).
 func ReadGRPCFrame(r io.Reader) ([]byte, error) {
 	var hdr [5]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
@@ -325,42 +356,52 @@ func ReadGRPCFrame(r io.Reader) ([]byte, error) {
 	}
 	length := binary.BigEndian.Uint32(hdr[1:5])
 	if length > maxGRPCFrameSize {
-		return nil, fmt.Errorf("비정상적으로 큰 gRPC 프레임 길이: %d", length)
+		return nil, fmt.Errorf("gRPC frame length too large: %d", length)
 	}
 	buf := make([]byte, length)
 	if _, err := io.ReadFull(r, buf); err != nil {
 		return nil, err
 	}
 	if hdr[0] == 1 {
-		if gr, err := gzip.NewReader(bytes.NewReader(buf)); err == nil {
+		if hasGzipHeader(buf) {
+			gr, err := gzip.NewReader(bytes.NewReader(buf))
+			if err != nil {
+				return nil, fmt.Errorf("failed to decompress gzip gRPC frame (len=%d): %w", len(buf), err)
+			}
 			defer gr.Close()
-			if decomp, tooLarge, err := readLimitedDecompressed(gr); err == nil {
-				return decomp, nil
-			} else if tooLarge {
-				return nil, err
+			decomp, _, derr := readLimitedDecompressed(gr, maxGRPCFrameSize)
+			if derr != nil {
+				return nil, derr
 			}
+			return decomp, nil
 		}
-		if zr, err := zlib.NewReader(bytes.NewReader(buf)); err == nil {
-			defer zr.Close()
-			if decomp, tooLarge, err := readLimitedDecompressed(zr); err == nil {
-				return decomp, nil
-			} else if tooLarge {
-				return nil, err
+		if hasZlibHeader(buf) {
+			zr, err := zlib.NewReader(bytes.NewReader(buf))
+			if err != nil {
+				return nil, fmt.Errorf("failed to decompress zlib gRPC frame (len=%d): %w", len(buf), err)
 			}
+			defer zr.Close()
+			decomp, _, derr := readLimitedDecompressed(zr, maxGRPCFrameSize)
+			if derr != nil {
+				return nil, derr
+			}
+			return decomp, nil
 		}
 		fr := flate.NewReader(bytes.NewReader(buf))
 		defer fr.Close()
-		if decomp, tooLarge, err := readLimitedDecompressed(fr); err == nil {
+		decomp, tooLarge, derr := readLimitedDecompressed(fr, maxGRPCFrameSize)
+		if derr == nil {
 			return decomp, nil
-		} else if tooLarge {
-			return nil, err
+		}
+		if tooLarge {
+			return nil, derr
 		}
 		if isDebugWireEnabled() {
-			return nil, fmt.Errorf("압축된 gRPC 프레임 해제 실패 (len=%d, hex=%x)", len(buf), buf)
+			return nil, fmt.Errorf("failed to decompress gRPC frame (len=%d, hex=%x)", len(buf), buf)
 		}
-		return nil, fmt.Errorf("압축된 gRPC 프레임 해제 실패 (len=%d)", len(buf))
+		return nil, fmt.Errorf("failed to decompress gRPC frame (len=%d)", len(buf))
 	} else if hdr[0] != 0 {
-		return nil, fmt.Errorf("알 수 없는 gRPC 프레임 플래그: %d", hdr[0])
+		return nil, fmt.Errorf("unknown gRPC frame compression flag: %d", hdr[0])
 	}
 	return buf, nil
 }
@@ -375,7 +416,7 @@ type grpcStatusError struct {
 func (e *grpcStatusError) Error() string {
 	prefix := e.prefix
 	if prefix == "" {
-		prefix = "gRPC 오류"
+		prefix = "gRPC error"
 	}
 	if e.message == "" {
 		return fmt.Sprintf("%s (status=%s)", prefix, e.status)
@@ -387,7 +428,7 @@ func (e *grpcStatusError) isTransient() bool {
 	switch e.status {
 	case "4", "14": // DEADLINE_EXCEEDED, UNAVAILABLE
 		return true
-	case "13": // INTERNAL: 백엔드 내부 의존 RPC 타임아웃/일시 장애
+	case "13": // INTERNAL: transient backend dependency RPC timeout/failure
 		lower := strings.ToLower(e.rawMsg)
 		return strings.Contains(lower, "deadline_exceeded") ||
 			strings.Contains(lower, "dependency rpc failed") ||
@@ -395,1149 +436,5 @@ func (e *grpcStatusError) isTransient() bool {
 			strings.Contains(lower, "unavailable")
 	default:
 		return false
-	}
-}
-
-func newGRPCStatusError(prefix, grpcStatus, grpcMsg string) *grpcStatusError {
-	decoded := grpcMsg
-	if unescaped, err := url.PathUnescape(grpcMsg); err == nil {
-		decoded = unescaped
-	}
-	if os.Getenv("GEMINI_DEBUG_WIRE") == "1" && decoded != "" {
-		fmt.Fprintf(os.Stderr, "[robin-wire] raw grpc-message (status=%s): %s\n", grpcStatus, decoded)
-	}
-	return &grpcStatusError{
-		prefix:  prefix,
-		status:  grpcStatus,
-		message: sanitizeGRPCMessage(decoded),
-		rawMsg:  decoded,
-	}
-}
-
-func isTransientGRPCError(err error) bool {
-	var gerr *grpcStatusError
-	return errors.As(err, &gerr) && gerr.isTransient()
-}
-
-func isIdempotentReadRPC(rpcPath string) bool {
-	switch rpcPath {
-	case PathListConversations,
-		PathListConversationTurns,
-		PathSearchConversations,
-		PathListBots,
-		PathGetUserStatus,
-		PathGetTermsOfServiceVersion,
-		PathListDevices,
-		PathListGeminiNotebooks,
-		PathListRemySchedules,
-		PathListRecommendedSchedules,
-		PathListGeminiAppArtifacts,
-		PathGetUsageInfo,
-		PathListSkills,
-		PathCheckGeminiQuota,
-		PathListImports:
-		return true
-	default:
-		return false
-	}
-}
-
-// sanitizeGRPCMessage는 percent-decoding된 gRPC 오류 문자열에서 Java 스택 트레이스와
-// 내부 RPC 채널 디버그 덤프를 걷어내고 사용자/로그가 읽기 쉬운 한 줄 요약으로 정리한다.
-func sanitizeGRPCMessage(decoded string) string {
-	s := strings.TrimSpace(strings.ReplaceAll(decoded, "\r\n", "\n"))
-	if s == "" {
-		return ""
-	}
-	if strings.Contains(s, "\n") {
-		lines := strings.Split(s, "\n")
-		var headline, cause string
-		for _, rawLine := range lines {
-			line := strings.TrimSpace(rawLine)
-			if line == "" {
-				continue
-			}
-			if headline == "" {
-				headline = trimRPCDebugDetails(simplifyJavaExceptionLine(line))
-				continue
-			}
-			if strings.HasPrefix(line, "Caused by:") {
-				c := strings.TrimSpace(strings.TrimPrefix(line, "Caused by:"))
-				c = trimRPCDebugDetails(simplifyJavaExceptionLine(c))
-				if c != "" {
-					cause = c
-				}
-			}
-		}
-		if headline != "" {
-			if cause != "" && !strings.Contains(headline, cause) {
-				s = headline + ": " + cause
-			} else {
-				s = headline
-			}
-		}
-	} else {
-		s = trimRPCDebugDetails(simplifyJavaExceptionLine(s))
-	}
-	s = strings.Join(strings.Fields(s), " ")
-	runes := []rune(s)
-	const maxRunes = 220
-	if len(runes) > maxRunes {
-		s = strings.TrimSpace(string(runes[:maxRunes])) + "…"
-	}
-	return s
-}
-
-func simplifyJavaExceptionLine(line string) string {
-	idx := strings.Index(line, ":")
-	if idx <= 0 {
-		return line
-	}
-	head := strings.TrimSpace(line[:idx])
-	rest := strings.TrimSpace(line[idx+1:])
-	if rest == "" {
-		return line
-	}
-	// com.google.assistant.boq...BardStatusException: Dependency RPC failed -> Dependency RPC failed
-	if !strings.ContainsAny(head, " \t") && strings.Count(head, ".") >= 2 {
-		return rest
-	}
-	return line
-}
-
-func trimRPCDebugDetails(s string) string {
-	if !strings.Contains(s, ";") {
-		return s
-	}
-	parts := strings.Split(s, ";")
-	kept := make([]string, 0, len(parts))
-	for _, rawPart := range parts {
-		part := strings.TrimSpace(rawPart)
-		if part == "" {
-			continue
-		}
-		// Google RpcNetChannel 내부 진단 필드(Channel_..., StartTimeMs=..., ReqID=..., Server=...)부터는 제외한다.
-		if strings.HasPrefix(part, "Channel_") || strings.Contains(part, "=") || strings.Contains(part, "{") {
-			break
-		}
-		kept = append(kept, part)
-	}
-	if len(kept) == 0 {
-		return strings.TrimSpace(parts[0])
-	}
-	return strings.Join(kept, "; ")
-}
-
-// invokeUnary는 HTTP/2 gRPC Unary 호출을 수행하고 gRPC 미지원 응답 시 OnePlatform HTTP/Protobuf(/$rpc/...)로 폴백한다.
-// 서버가 401 또는 gRPC UNAUTHENTICATED(16)를 반환하면 OAuth 토큰을 강제 갱신해 1회 재시도한다.
-// 멱등 읽기 RPC에서 일시적 백엔드 오류(DEADLINE_EXCEEDED/UNAVAILABLE/의존 RPC 타임아웃)가 발생하면 짧은 백오프 후 1회 재시도한다.
-func (c *Client) invokeUnary(ctx context.Context, rpcPath string, reqPayload []byte) ([]byte, error) {
-	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-	}
-	token, err := c.authMgr.AccessToken(ctx)
-	if err != nil {
-		return nil, err
-	}
-	body, unauth, err := c.invokeUnaryOnce(ctx, rpcPath, reqPayload, token)
-	if err != nil && unauth {
-		if refreshed, rerr := c.authMgr.ForceRefresh(ctx); rerr == nil && refreshed != "" {
-			token = refreshed
-			body, _, err = c.invokeUnaryOnce(ctx, rpcPath, reqPayload, token)
-		}
-	}
-	if err != nil && isTransientGRPCError(err) && isIdempotentReadRPC(rpcPath) {
-		delay := c.unaryRetryDelay
-		if delay == 0 {
-			delay = 300 * time.Millisecond
-		} else if delay < 0 {
-			delay = 0
-		}
-		if delay > 0 {
-			timer := time.NewTimer(delay)
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				timer.Stop()
-				return nil, err
-			}
-		} else if ctx.Err() != nil {
-			return nil, err
-		}
-		if retryBody, retryUnauth, retryErr := c.invokeUnaryOnce(ctx, rpcPath, reqPayload, token); retryErr == nil {
-			return retryBody, nil
-		} else if retryUnauth {
-			if refreshed, rerr := c.authMgr.ForceRefresh(ctx); rerr == nil && refreshed != "" {
-				if retryBody2, _, retryErr2 := c.invokeUnaryOnce(ctx, rpcPath, reqPayload, refreshed); retryErr2 == nil {
-					return retryBody2, nil
-				} else {
-					err = retryErr2
-				}
-			} else {
-				err = retryErr
-			}
-		} else {
-			err = retryErr
-		}
-	}
-	return body, err
-}
-
-func shouldFallbackToOnePlatform(statusCode int, contentType string) bool {
-	switch statusCode {
-	case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusUnsupportedMediaType, http.StatusNotImplemented:
-		return true
-	case http.StatusOK:
-		return !strings.HasPrefix(strings.ToLower(strings.TrimSpace(contentType)), "application/grpc")
-	default:
-		return false
-	}
-}
-
-func (c *Client) invokeUnaryOnce(ctx context.Context, rpcPath string, reqPayload []byte, token string) ([]byte, bool, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, false, err
-	}
-	lang := c.locale()
-
-	// 1차 시도: 표준 HTTP/2 gRPC 프레이밍
-	grpcURL := "https://" + DefaultHost + rpcPath
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, grpcURL, bytes.NewReader(FrameGRPC(reqPayload)))
-	if err != nil {
-		return nil, false, err
-	}
-	req.Header.Set("Content-Type", "application/grpc")
-	req.Header.Set("TE", "trailers")
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("X-Ios-Bundle-Identifier", BundleID)
-	req.Header.Set("Accept-Language", lang)
-	req.Header.Set("User-Agent", "grpc-c++/1.62.0 grpc-objc/1.62.0")
-
-	resp, err := c.h2Client.Do(req)
-	if err != nil {
-		return nil, false, fmt.Errorf("gRPC 호출 실패 (%s): %w", rpcPath, err)
-	}
-	ct := resp.Header.Get("Content-Type")
-	if resp.StatusCode == http.StatusUnauthorized {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		resp.Body.Close()
-		return nil, true, fmt.Errorf("gRPC 인증 오류 (HTTP 401)")
-	}
-	if resp.StatusCode == http.StatusOK && strings.HasPrefix(strings.ToLower(strings.TrimSpace(ct)), "application/grpc") {
-		msg, rerr := ReadGRPCFrame(resp.Body)
-		// HTTP/2 트레일러를 확실히 수신하기 위해 EOF까지 잔여 바이트를 소진한다.
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		grpcStatus := resp.Trailer.Get("Grpc-Status")
-		if grpcStatus == "" {
-			grpcStatus = resp.Header.Get("Grpc-Status")
-		}
-		grpcMsg := resp.Trailer.Get("Grpc-Message")
-		if grpcMsg == "" {
-			grpcMsg = resp.Header.Get("Grpc-Message")
-		}
-		resp.Body.Close()
-		if rerr == nil && (grpcStatus == "" || grpcStatus == "0") {
-			return msg, false, nil
-		}
-		if grpcStatus != "" && grpcStatus != "0" {
-			return nil, grpcStatus == "16", newGRPCStatusError(c.grpcErrorPrefix(""), grpcStatus, grpcMsg)
-		}
-		return nil, false, fmt.Errorf("gRPC 응답 프레임 읽기 실패 (%s): %w", rpcPath, rerr)
-	}
-
-	rawErrBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	resp.Body.Close()
-	if !shouldFallbackToOnePlatform(resp.StatusCode, ct) {
-		return nil, false, fmt.Errorf("gRPC 호출 실패 (%s, HTTP %d): %s", rpcPath, resp.StatusCode, string(rawErrBody))
-	}
-
-	if err := ctx.Err(); err != nil {
-		return nil, false, err
-	}
-
-	// 2차 폴백: Google OnePlatform `/$rpc/...` (application/x-protobuf)
-	fallbackURL := "https://" + DefaultHost + "/$rpc" + rpcPath
-	fbReq, err := http.NewRequestWithContext(ctx, http.MethodPost, fallbackURL, bytes.NewReader(reqPayload))
-	if err != nil {
-		return nil, false, err
-	}
-	fbReq.Header.Set("Content-Type", "application/x-protobuf")
-	fbReq.Header.Set("Accept", "application/x-protobuf")
-	fbReq.Header.Set("Authorization", "Bearer "+token)
-	fbReq.Header.Set("X-Ios-Bundle-Identifier", BundleID)
-	fbReq.Header.Set("Accept-Language", lang)
-
-	fbResp, err := c.h2Client.Do(fbReq)
-	if err != nil {
-		return nil, false, fmt.Errorf("gRPC 및 OnePlatform 호출 실패 (%s): %w", rpcPath, err)
-	}
-	defer fbResp.Body.Close()
-	body, _ := io.ReadAll(fbResp.Body)
-	if fbResp.StatusCode == http.StatusUnauthorized {
-		return nil, true, fmt.Errorf("RPC %s 인증 실패 (HTTP 401): %s", rpcPath, string(body))
-	}
-	if fbResp.StatusCode != http.StatusOK {
-		return nil, false, fmt.Errorf("RPC %s 실패 (HTTP %d): %s", rpcPath, fbResp.StatusCode, string(body))
-	}
-	return body, false, nil
-}
-
-// RegisterDevice는 현재 리눅스 머신과 도구 스키마, 연결 폴더, 부트스트랩 파일, MCP 서버를 등록한다.
-func (c *Client) RegisterDevice(ctx context.Context) (*proto.RegisterDeviceResult, error) {
-	bootstrapMap := c.cfg.CollectBootstrapFiles()
-	var protoBootstrap []proto.BootstrapFileInfo
-	for filename, content := range bootstrapMap {
-		protoBootstrap = append(protoBootstrap, proto.BootstrapFileInfo{
-			Filename:         filename,
-			LastModifiedTime: time.Now().UTC(),
-			Content:          string(content),
-		})
-	}
-
-	var bundledMcp []proto.BundledMcpServerInfo
-	if c.mcpReg != nil {
-		for _, srv := range c.mcpReg.BundledServers() {
-			bundledMcp = append(bundledMcp, proto.BundledMcpServerInfo{
-				ServerID: srv.ServerID,
-				Enabled:  srv.Enabled,
-			})
-		}
-	}
-	if len(bundledMcp) == 0 {
-		for _, sc := range c.cfg.CloneMCPServers() {
-			bundledMcp = append(bundledMcp, proto.BundledMcpServerInfo{
-				ServerID: sc.ServerID,
-				Enabled:  sc.Enabled,
-			})
-		}
-	}
-
-	var toolDecls []proto.FunctionDecl
-	var skillDecls []proto.SkillDeclarationInfo
-	if c.executor != nil {
-		toolDecls = c.executor.Declarations()
-		skillDecls = c.executor.CollectSkillDeclarations()
-	}
-
-	desktopInfo := proto.EncodeDesktopDeviceInfo(proto.DesktopDeviceParams{
-		DeviceID:          strings.ToUpper(c.cfg.DeviceID),
-		DeviceName:        c.cfg.DeviceName,
-		ToolDeclarations:  toolDecls,
-		ConnectedFolders:  c.cfg.CloneConnectedFolders(),
-		BootstrapFiles:    protoBootstrap,
-		BundledMcp:        bundledMcp,
-		SkillDeclarations: skillDecls,
-	})
-
-	reqBytes := proto.EncodeRegisterDeviceRequest(c.buildMetadata(), c.appVersion(), desktopInfo)
-	respBytes, err := c.invokeUnary(ctx, PathRegister, reqBytes)
-	if err != nil {
-		return nil, err
-	}
-	c.devicesCache.Invalidate()
-	return proto.DecodeRegisterDeviceResponse(respBytes)
-}
-
-// InvalidateDevicesCache는 기기 목록 TTL 캐시를 즉시 무효화한다.
-func (c *Client) InvalidateDevicesCache() {
-	c.devicesCache.Invalidate()
-}
-
-// UnregisterDevice는 기기 등록을 해제한다.
-func (c *Client) UnregisterDevice(ctx context.Context) error {
-	reqBytes := proto.EncodeUnregisterDeviceRequest(c.buildMetadata(), strings.ToUpper(c.cfg.DeviceID))
-	_, err := c.invokeUnary(ctx, PathUnregister, reqBytes)
-	if err == nil {
-		c.devicesCache.Invalidate()
-	}
-	return err
-}
-
-// ListDevices는 현재 계정에 등록된 원격 데스크톱 기기 목록을 조회한다(60초 TTL 캐시 및 동시 호출 병합).
-func (c *Client) ListDevices(ctx context.Context) ([]proto.RegisteredDeviceSummary, error) {
-	devs, err := c.devicesCache.GetOrDo(ctx, 60*time.Second, func(ctx context.Context) ([]proto.RegisteredDeviceSummary, error) {
-		reqBytes := proto.EncodeListDevicesRequest(c.buildMetadata())
-		respBytes, err := c.invokeUnary(ctx, PathListDevices, reqBytes)
-		if err != nil {
-			return nil, err
-		}
-		return proto.DecodeListDevicesResponse(respBytes)
-	})
-	if err != nil {
-		return nil, err
-	}
-	out := make([]proto.RegisteredDeviceSummary, len(devs))
-	copy(out, devs)
-	return out, nil
-}
-
-// ReportClientPresence는 기기의 온라인 활성 상태를 보고한다.
-func (c *Client) ReportClientPresence(ctx context.Context) error {
-	reqBytes := proto.EncodeReportClientPresenceRequest(c.buildMetadata(), "")
-	_, err := c.invokeUnary(ctx, PathPresence, reqBytes)
-	return err
-}
-
-// ToolExecEvent는 로컬 데몬이 원격 도구 호출을 수행할 때 방출하는 실시간 이벤트다.
-type ToolExecEvent struct {
-	SessionID     string `json:"session_id"`
-	CallID        string `json:"call_id,omitempty"`
-	ToolName      string `json:"tool_name"`
-	ArgsBrief     string `json:"args_brief,omitempty"`
-	Phase         string `json:"phase"` // session_connected, started, finished, error, session_ended
-	Error         string `json:"error,omitempty"`
-	DurationMs    int64  `json:"duration_ms,omitempty"`
-	TimestampUnix int64  `json:"timestamp_unix"`
-}
-
-// SessionHooks는 원격 도구 세션 상태 변화를 데몬에 알리기 위한 선택적 콜백 집합이다.
-type SessionHooks struct {
-	OnToolCallStart func()
-	OnToolCallEnd   func()
-	OnIdle          func(idle bool)
-	OnToolEvent     func(ToolExecEvent)
-	// RefreshCh에 신호가 도착하면 현재 스트림이 완전 유휴 상태일 때만 정상 종료 후 재연결한다.
-	RefreshCh <-chan struct{}
-	// Proactive가 true이면 ProcessQuery 직후 선제 연결에서 초기 세션 미등록(NoActiveSession/NOT_FOUND) 시 짧게 재시도한다.
-	Proactive bool
-}
-
-// ToolCount는 현재 등록된 데스크톱 도구 개수를 반환한다.
-func (c *Client) ToolCount() int {
-	if c.executor == nil {
-		return 0
-	}
-	return len(c.executor.Declarations())
-}
-
-func summarizeToolArgs(args map[string]any) string {
-	if len(args) == 0 {
-		return ""
-	}
-	if srv, ok := args["ServerName"]; ok {
-		s := strings.TrimSpace(fmt.Sprintf("%v", srv))
-		if tool, ok2 := args["ToolName"]; ok2 {
-			t := strings.TrimSpace(fmt.Sprintf("%v", tool))
-			if s != "" && t != "" {
-				return s + "/" + t
-			}
-		}
-	}
-	for _, key := range []string{"intent", "TargetFile", "AbsolutePath", "FilePath", "DirectoryPath", "SearchPath", "command", "CommandLine", "path", "directory", "Query", "query", "pattern", "ToolName", "name"} {
-		if v, ok := args[key]; ok {
-			s := strings.TrimSpace(fmt.Sprintf("%v", v))
-			if s != "" {
-				runes := []rune(s)
-				if len(runes) > 80 {
-					s = string(runes[:80]) + "..."
-				}
-				return s
-			}
-		}
-	}
-	return ""
-}
-
-// ExecuteRemoteToolsSession은 WakeUpEvent 수신 시 양방향 gRPC 스트림을 열어 도구 호출을 처리하고,
-// 멀티턴 대화를 위해 서버가 활성 세션을 유지하는 동안 스트림을 자동 갱신한다.
-func (c *Client) ExecuteRemoteToolsSession(ctx context.Context, sessionRoutingKey, routingToken string) error {
-	return c.ExecuteRemoteToolsSessionWithHooks(ctx, sessionRoutingKey, routingToken, SessionHooks{})
-}
-
-const (
-	defaultRolloverInterval        = 240 * time.Second
-	defaultActiveTurnRolloverGrace = 60 * time.Second
-	defaultGracefulCloseTimeout    = 1500 * time.Millisecond
-	defaultGracefulReconnectDelay  = 150 * time.Millisecond
-	defaultForcedReconnectDelay    = 1500 * time.Millisecond
-	defaultShortStreamThreshold    = 5 * time.Second
-	defaultProactiveRetryBaseDelay = 150 * time.Millisecond
-)
-
-func isParallelSafeReadOnlyTool(name string) bool {
-	switch strings.TrimPrefix(name, "client:") {
-	case "read_file", "view_file", "list_directory", "list_dir", "find_by_name",
-		"grep_search", "find_folders", "list_skills", "ReadSkill", "list_mcp":
-		return true
-	default:
-		return false
-	}
-}
-
-func canParallelizeToolBatch(calls []proto.RemoteFunctionCall) bool {
-	if len(calls) <= 1 {
-		return false
-	}
-	for _, fc := range calls {
-		if !isParallelSafeReadOnlyTool(fc.Name) {
-			return false
-		}
-	}
-	return true
-}
-
-func (c *Client) streamRolloverInterval() time.Duration {
-	if c.rolloverInterval > 0 {
-		return c.rolloverInterval
-	}
-	return defaultRolloverInterval
-}
-
-func (c *Client) streamActiveTurnRolloverGrace() time.Duration {
-	if c.activeTurnRolloverGrace > 0 {
-		return c.activeTurnRolloverGrace
-	}
-	return defaultActiveTurnRolloverGrace
-}
-
-func (c *Client) streamGracefulCloseTimeout() time.Duration {
-	if c.gracefulCloseTimeout > 0 {
-		return c.gracefulCloseTimeout
-	}
-	return defaultGracefulCloseTimeout
-}
-
-func (c *Client) streamGracefulReconnectDelay() time.Duration {
-	if c.gracefulReconnectDelay > 0 {
-		return c.gracefulReconnectDelay
-	}
-	return defaultGracefulReconnectDelay
-}
-
-func (c *Client) streamForcedReconnectDelay() time.Duration {
-	if c.forcedReconnectDelay > 0 {
-		return c.forcedReconnectDelay
-	}
-	return defaultForcedReconnectDelay
-}
-
-func (c *Client) streamShortStreamThreshold() time.Duration {
-	if c.shortStreamThreshold > 0 {
-		return c.shortStreamThreshold
-	}
-	return defaultShortStreamThreshold
-}
-
-func (c *Client) streamProactiveRetryBaseDelay() time.Duration {
-	if c.proactiveRetryBaseDelay > 0 {
-		return c.proactiveRetryBaseDelay
-	}
-	return defaultProactiveRetryBaseDelay
-}
-
-func (c *Client) remoteToolsURL() string {
-	if c.remoteToolEndpoint != "" {
-		return c.remoteToolEndpoint
-	}
-	return "https://" + DefaultHost + PathExecuteTools
-}
-
-func (c *Client) getAccessToken(ctx context.Context) (string, error) {
-	if c.accessTokenFn != nil {
-		return c.accessTokenFn(ctx)
-	}
-	return c.authMgr.AccessToken(ctx)
-}
-
-// ExecuteRemoteToolsSessionWithHooks는 상태 추적 훅과 함께 양방향 gRPC 원격 도구 세션을 실행한다.
-func (c *Client) ExecuteRemoteToolsSessionWithHooks(ctx context.Context, sessionRoutingKey, routingToken string, hooks SessionHooks) error {
-	const (
-		maxErrorRetries            = 3
-		maxProactiveConnectRetries = 5
-		maxIdleRenewals            = 15 // 유휴 스트림 최대 갱신 횟수 (약 60분, 이후에는 ClientSync 힌트나 WakeUp으로 재진입)
-	)
-	errorAttempt := 0
-	proactiveAttempt := 0
-	idleRenewals := 0
-	everHadHealthy := false
-	everHadToolCalls := false
-	currentToken := routingToken
-
-	for {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-
-		res := c.runSingleRemoteToolStream(ctx, sessionRoutingKey, currentToken, hooks)
-		if ctx.Err() != nil {
-			return nil
-		}
-		if res.hadHealthyActivity {
-			everHadHealthy = true
-		}
-		if res.hadToolCalls {
-			everHadToolCalls = true
-			idleRenewals = 0
-		}
-
-		switch res.outcome {
-		case streamNoActiveSession:
-			if hooks.Proactive && !everHadHealthy && !everHadToolCalls && proactiveAttempt < maxProactiveConnectRetries {
-				shift := proactiveAttempt
-				if shift > 3 {
-					shift = 3
-				}
-				waitDelay := c.streamProactiveRetryBaseDelay() << shift
-				proactiveAttempt++
-				fmt.Printf("[robin] 선제 로컬 세션 아직 미등록 -> %v 후 재연결 시도 (%d/%d, routing_key=%s)\n",
-					waitDelay, proactiveAttempt, maxProactiveConnectRetries, sessionRoutingKey)
-				select {
-				case <-ctx.Done():
-					return nil
-				case <-time.After(waitDelay):
-				}
-				continue
-			}
-			fmt.Printf("[robin] 서버 활성 세션 종료 확인 -> 세션 루프 종료 (routing_key=%s)\n", sessionRoutingKey)
-			return nil
-		case streamRenewAcrossTurns:
-			errorAttempt = 0
-			proactiveAttempt = 0
-			if !res.hadToolCalls && !res.fromHintRefresh {
-				idleRenewals++
-				if idleRenewals > maxIdleRenewals {
-					fmt.Printf("[robin] 장시간 유휴 세션 대기 종료 -> 다음 신호 대기 (routing_key=%s)\n", sessionRoutingKey)
-					return nil
-				}
-			}
-			if hooks.OnIdle != nil {
-				hooks.OnIdle(true)
-			}
-			// 서버가 정상 EOF로 닫지 못했거나 초단기 스트림이 연달아 종료된 경우 충분한 재연결 간격을 확보해
-			// 서버 측 이전 스트림 정리(unregister)와 새 스트림 등록 경합을 방지한다.
-			waitDelay := c.streamGracefulReconnectDelay()
-			if !res.gracefulEOF || res.duration < c.streamShortStreamThreshold() {
-				if forced := c.streamForcedReconnectDelay(); forced > waitDelay {
-					waitDelay = forced
-				}
-			}
-			fmt.Printf("[robin] 멀티턴 세션 유지를 위해 스트림 재연결 대기 (routing_key=%s, idle=%d/%d, graceful_eof=%v, wait=%v)\n",
-				sessionRoutingKey, idleRenewals, maxIdleRenewals, res.gracefulEOF, waitDelay)
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-time.After(waitDelay):
-			}
-			continue
-		default:
-			if res.grpcStatus == "5" { // NOT_FOUND: 서버 세션 만료 또는 선제 연결 직후 미등록
-				if hooks.Proactive && !everHadHealthy && !everHadToolCalls && proactiveAttempt < maxProactiveConnectRetries {
-					shift := proactiveAttempt
-					if shift > 3 {
-						shift = 3
-					}
-					waitDelay := c.streamProactiveRetryBaseDelay() << shift
-					proactiveAttempt++
-					fmt.Printf("[robin] 선제 로컬 세션 NOT_FOUND -> %v 후 재연결 시도 (%d/%d, routing_key=%s)\n",
-						waitDelay, proactiveAttempt, maxProactiveConnectRetries, sessionRoutingKey)
-					select {
-					case <-ctx.Done():
-						return nil
-					case <-time.After(waitDelay):
-					}
-					continue
-				}
-				fmt.Printf("[robin] 서버 세션 만료(NOT_FOUND) -> 세션 루프 종료 (routing_key=%s)\n", sessionRoutingKey)
-				return nil
-			}
-			if res.grpcStatus == "8" && currentToken != "" { // RESOURCE_EXHAUSTED: routing_token 폐기 후 재시도
-				fmt.Printf("[robin] RESOURCE_EXHAUSTED 수신 -> routing_token 제외 후 재연결 (routing_key=%s)\n", sessionRoutingKey)
-				currentToken = ""
-			}
-			errorAttempt++
-			if errorAttempt > maxErrorRetries {
-				return fmt.Errorf("최대 재연결 횟수(%d) 초과 (마지막 오류: %w)", maxErrorRetries, res.err)
-			}
-			backoff := time.Duration(800*(1<<(errorAttempt-1))) * time.Millisecond
-			fmt.Printf("[robin] 스트림 오류(%v), %v 후 재연결 시도 (%d/%d)\n", res.err, backoff, errorAttempt, maxErrorRetries)
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-time.After(backoff):
-			}
-		}
-	}
-}
-
-type streamOutcome int
-
-const (
-	streamError streamOutcome = iota
-	streamRenewAcrossTurns
-	streamNoActiveSession
-)
-
-type streamResult struct {
-	outcome            streamOutcome
-	hadHealthyActivity bool
-	hadToolCalls       bool
-	grpcStatus         string
-	gracefulEOF        bool
-	fromHintRefresh    bool
-	duration           time.Duration
-	err                error
-}
-
-// drainResponseUntilEOF는 클라이언트 half-close 이후 서버가 응답 스트림을 정상 EOF로 닫아줄 때까지
-// 최대 timeout 동안 대기한다. 서버가 정상 종료하면 true, 시간 초과로 강제 종료되면 false를 반환한다.
-func drainResponseUntilEOF(body io.ReadCloser, timeout time.Duration, forceClose func()) bool {
-	t := time.AfterFunc(timeout, forceClose)
-	defer t.Stop()
-	if _, err := io.Copy(io.Discard, io.LimitReader(body, 64*1024)); err != nil {
-		return false
-	}
-	var b [1]byte
-	_, err := body.Read(b[:])
-	return err == io.EOF
-}
-
-func (c *Client) runSingleRemoteToolStream(ctx context.Context, sessionRoutingKey, routingToken string, hooks SessionHooks) streamResult {
-	streamStartedAt := time.Now()
-	hadHealthyActivity := false
-	makeRes := func(outcome streamOutcome, hadToolCalls bool, grpcStatus string, gracefulEOF, fromHintRefresh bool, err error) streamResult {
-		return streamResult{
-			outcome:            outcome,
-			hadHealthyActivity: hadHealthyActivity,
-			hadToolCalls:       hadToolCalls,
-			grpcStatus:         grpcStatus,
-			gracefulEOF:        gracefulEOF,
-			fromHintRefresh:    fromHintRefresh,
-			duration:           time.Since(streamStartedAt),
-			err:                err,
-		}
-	}
-
-	token, err := c.getAccessToken(ctx)
-	if err != nil {
-		return makeRes(streamError, false, "", false, false, err)
-	}
-
-	pr, pw := io.Pipe()
-	var writeMu sync.Mutex
-	var closeWriteOnce sync.Once
-	closeReqWrite := func() {
-		closeWriteOnce.Do(func() {
-			writeMu.Lock()
-			_ = pw.Close()
-			writeMu.Unlock()
-		})
-	}
-	sendFrame := func(payload []byte) error {
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		_, err := pw.Write(FrameGRPC(payload))
-		return err
-	}
-
-	grpcURL := c.remoteToolsURL()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, grpcURL, pr)
-	if err != nil {
-		closeReqWrite()
-		return makeRes(streamError, false, "", false, false, err)
-	}
-	req.Header.Set("Content-Type", "application/grpc")
-	req.Header.Set("TE", "trailers")
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("X-Ios-Bundle-Identifier", BundleID)
-	req.Header.Set("Accept-Language", c.locale())
-	req.Header.Set("User-Agent", "grpc-c++/1.62.0 grpc-objc/1.62.0")
-
-	// 첫 메시지(RemoteToolConnectRequest)를 비동기로 즉시 전송
-	errCh := make(chan error, 1)
-	go func() {
-		connMsg := proto.EncodeRemoteToolConnectRequest(
-			c.buildMetadata(),
-			sessionRoutingKey,
-			strings.ToUpper(c.cfg.DeviceID),
-			routingToken,
-		)
-		if werr := sendFrame(connMsg); werr != nil {
-			errCh <- fmt.Errorf("RemoteToolConnectRequest 전송 실패: %w", werr)
-		}
-	}()
-
-	resp, err := c.h2Client.Do(req)
-	if err != nil {
-		closeReqWrite()
-		return makeRes(streamError, false, "", false, false, fmt.Errorf("ExecuteRemoteTools 스트림 연결 실패: %w", err))
-	}
-	var closeBodyOnce sync.Once
-	closeRespBody := func() {
-		closeBodyOnce.Do(func() {
-			_ = resp.Body.Close()
-		})
-	}
-	// LIFO 순서로 요청 스트림 half-close(closeReqWrite)가 응답 스트림 종료(closeRespBody)보다 먼저 실행된다.
-	defer closeRespBody()
-	defer closeReqWrite()
-
-	if resp.StatusCode == http.StatusUnauthorized {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		if c.authMgr != nil {
-			_, _ = c.authMgr.ForceRefresh(ctx)
-		}
-		return makeRes(streamError, false, "16", false, false, fmt.Errorf("ExecuteRemoteTools HTTP 401 (토큰 갱신 후 재시도)"))
-	}
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return makeRes(streamError, false, "", false, false, fmt.Errorf("ExecuteRemoteTools HTTP %d: %s", resp.StatusCode, string(body)))
-	}
-
-	hadToolCalls := false
-
-	// macOS Gemini.app 동일 사양: 240초(4분) 선제적 스트림 롤오버 워치독
-	// 단, 도구 실행 중이거나 도구 호출 이후 SessionComplete 대기 중인 활성 턴에서는 즉시 끊지 않고 지연한다.
-	var stateMu sync.Mutex
-	inToolExecution := false
-	turnActive := false
-	closingForRenew := false
-	closedByHintRefresh := false
-	rolloverDeferred := false
-	var graceTimer *time.Timer
-	var drainTimer *time.Timer
-
-	stopTimers := func() {
-		stateMu.Lock()
-		if graceTimer != nil {
-			graceTimer.Stop()
-			graceTimer = nil
-		}
-		if drainTimer != nil {
-			drainTimer.Stop()
-			drainTimer = nil
-		}
-		stateMu.Unlock()
-	}
-	defer stopTimers()
-
-	startDeferredGraceLocked := func() {
-		if graceTimer != nil || closingForRenew {
-			return
-		}
-		grace := c.streamActiveTurnRolloverGrace()
-		graceTimer = time.AfterFunc(grace, func() {
-			stateMu.Lock()
-			if closingForRenew || inToolExecution || !rolloverDeferred {
-				stateMu.Unlock()
-				return
-			}
-			closingForRenew = true
-			graceTimer = nil
-			drainTimer = time.AfterFunc(c.streamGracefulCloseTimeout(), closeRespBody)
-			stateMu.Unlock()
-			fmt.Printf("[robin] 지연된 롤오버 유예 시간(%v) 초과 -> 스트림 정상 종료 후 갱신 (routing_key=%s)\n", grace, sessionRoutingKey)
-			closeReqWrite()
-		})
-	}
-
-	rolloverInterval := c.streamRolloverInterval()
-	rolloverTimer := time.AfterFunc(rolloverInterval, func() {
-		stateMu.Lock()
-		if closingForRenew {
-			stateMu.Unlock()
-			return
-		}
-		if inToolExecution {
-			rolloverDeferred = true
-			stateMu.Unlock()
-			fmt.Printf("[robin] 240초 롤오버 지연 -> 도구 실행 완료 대기 (routing_key=%s)\n", sessionRoutingKey)
-			return
-		}
-		if turnActive {
-			rolloverDeferred = true
-			startDeferredGraceLocked()
-			stateMu.Unlock()
-			fmt.Printf("[robin] 240초 롤오버 지연 -> 진행 중인 턴 완료(SessionComplete) 대기 (routing_key=%s)\n", sessionRoutingKey)
-			return
-		}
-		closingForRenew = true
-		drainTimer = time.AfterFunc(c.streamGracefulCloseTimeout(), closeRespBody)
-		stateMu.Unlock()
-		fmt.Printf("[robin] 240초 선제적 스트림 롤오버 워치독 작동 -> 스트림 정상 종료 후 갱신 (routing_key=%s)\n", sessionRoutingKey)
-		closeReqWrite()
-	})
-	defer rolloverTimer.Stop()
-
-	streamDone := make(chan struct{})
-	defer close(streamDone)
-	if hooks.RefreshCh != nil {
-		go func() {
-			for {
-				select {
-				case <-streamDone:
-					return
-				case <-ctx.Done():
-					return
-				case <-hooks.RefreshCh:
-					stateMu.Lock()
-					if closingForRenew || inToolExecution || turnActive {
-						stateMu.Unlock()
-						continue
-					}
-					closingForRenew = true
-					closedByHintRefresh = true
-					if graceTimer != nil {
-						graceTimer.Stop()
-						graceTimer = nil
-					}
-					drainTimer = time.AfterFunc(c.streamGracefulCloseTimeout(), closeRespBody)
-					stateMu.Unlock()
-					rolloverTimer.Stop()
-					fmt.Printf("[robin] 유휴 스트림 복구 신호 수신 -> 스트림 정상 종료 후 갱신 (routing_key=%s)\n", sessionRoutingKey)
-					closeReqWrite()
-					return
-				}
-			}
-		}()
-	}
-
-	for {
-		select {
-		case werr := <-errCh:
-			return makeRes(streamError, hadToolCalls, "", false, false, werr)
-		default:
-		}
-
-		frameBytes, err := ReadGRPCFrame(resp.Body)
-		stateMu.Lock()
-		renewClosing := closingForRenew
-		byHint := closedByHintRefresh
-		stateMu.Unlock()
-		if renewClosing {
-			if err == io.EOF {
-				return makeRes(streamRenewAcrossTurns, hadToolCalls, "0", true, byHint, nil)
-			}
-			if err != nil {
-				return makeRes(streamRenewAcrossTurns, hadToolCalls, "0", false, byHint, nil)
-			}
-			// 이미 클라이언트 half-close를 보냈으므로 서버 EOF까지 잔여 프레임을 흘려보낸다.
-			continue
-		}
-		if err == io.EOF {
-			grpcStatus := resp.Trailer.Get("Grpc-Status")
-			if grpcStatus == "" {
-				grpcStatus = resp.Header.Get("Grpc-Status")
-			}
-			grpcMsg := resp.Trailer.Get("Grpc-Message")
-			if grpcMsg == "" {
-				grpcMsg = resp.Header.Get("Grpc-Message")
-			}
-			if grpcStatus != "" && grpcStatus != "0" {
-				if hadHealthyActivity && (grpcStatus == "1" || grpcStatus == "4" || grpcStatus == "13" || grpcStatus == "14") {
-					// 정상 연결 이후 스트림 유휴 타임아웃/갱신 종료 시 새 스트림으로 갱신
-					return makeRes(streamRenewAcrossTurns, hadToolCalls, grpcStatus, true, false, nil)
-				}
-				return makeRes(streamError, hadToolCalls, grpcStatus, true, false, fmt.Errorf("ExecuteRemoteTools 스트림 종료 (status=%s, msg=%s)", grpcStatus, grpcMsg))
-			}
-			if hadHealthyActivity {
-				return makeRes(streamRenewAcrossTurns, hadToolCalls, "0", true, false, nil)
-			}
-			return makeRes(streamNoActiveSession, hadToolCalls, "0", true, false, nil)
-		}
-		if err != nil {
-			return makeRes(streamError, hadToolCalls, "", false, false, fmt.Errorf("ExecuteRemoteTools 프레임 수신 오류: %w", err))
-		}
-
-		if isDebugWireEnabled() {
-			fmt.Printf("[robin] ExecuteRemoteTools 프레임 수신 (len=%d, hex=%x)\n", len(frameBytes), frameBytes)
-		}
-
-		ev, err := proto.DecodeExecuteRemoteToolsResponse(frameBytes)
-		if err != nil {
-			fmt.Printf("[robin] 응답 디코딩 경고: %v\n", err)
-			continue
-		}
-
-		if ev.ConnectAck {
-			fmt.Printf("[robin] 원격 세션 연결 응답 (connected=%v, session_id=%s, local=%v)\n", ev.Connected, ev.SessionID, ev.IsLocalExecution)
-			if !ev.Connected {
-				return makeRes(streamNoActiveSession, hadToolCalls, "0", true, false, nil)
-			}
-			hadHealthyActivity = true
-			if hooks.OnToolEvent != nil {
-				sid := ev.SessionID
-				if sid == "" {
-					sid = sessionRoutingKey
-				}
-				hooks.OnToolEvent(ToolExecEvent{
-					SessionID:     sid,
-					ToolName:      "remote_session",
-					Phase:         "session_connected",
-					TimestampUnix: time.Now().Unix(),
-				})
-			}
-		}
-
-		if len(ev.FunctionCalls) > 0 {
-			stateMu.Lock()
-			if closingForRenew {
-				byHint = closedByHintRefresh
-				stateMu.Unlock()
-				gracefulEOF := drainResponseUntilEOF(resp.Body, c.streamGracefulCloseTimeout(), closeRespBody)
-				return makeRes(streamRenewAcrossTurns, hadToolCalls, "0", gracefulEOF, byHint, nil)
-			}
-			inToolExecution = true
-			turnActive = true
-			if graceTimer != nil {
-				graceTimer.Stop()
-				graceTimer = nil
-			}
-			stateMu.Unlock()
-
-			hadHealthyActivity = true
-			hadToolCalls = true
-			if hooks.OnIdle != nil {
-				hooks.OnIdle(false)
-			}
-			if hooks.OnToolCallStart != nil {
-				hooks.OnToolCallStart()
-			}
-
-			results := make([]proto.FunctionResponseInput, len(ev.FunctionCalls))
-			execOne := func(i int, fc proto.RemoteFunctionCall) proto.FunctionResponseInput {
-				startedAt := time.Now()
-				argsBrief := summarizeToolArgs(fc.Args)
-				if isDebugWireEnabled() {
-					fmt.Printf("[robin] 도구 실행 요청: %s (id=%s, args=%v)\n", fc.Name, fc.ID, fc.Args)
-				} else if argsBrief != "" {
-					fmt.Printf("[robin] 도구 실행 요청: %s (id=%s, brief=%s)\n", fc.Name, fc.ID, argsBrief)
-				} else {
-					fmt.Printf("[robin] 도구 실행 요청: %s (id=%s)\n", fc.Name, fc.ID)
-				}
-				if hooks.OnToolEvent != nil {
-					hooks.OnToolEvent(ToolExecEvent{
-						SessionID:     sessionRoutingKey,
-						CallID:        fc.ID,
-						ToolName:      strings.TrimPrefix(fc.Name, "client:"),
-						ArgsBrief:     argsBrief,
-						Phase:         "started",
-						TimestampUnix: startedAt.Unix(),
-					})
-				}
-				skipPost := i < len(ev.FunctionCalls)-1
-				callResp := c.executor.ExecuteCall(ctx, tools.CallRequest{
-					ID:   fc.ID,
-					Name: fc.Name,
-					Args: fc.Args,
-				}, skipPost)
-				var errMsg string
-				if errVal, ok := callResp.Response["error"]; ok {
-					errMsg = fmt.Sprintf("%v", errVal)
-					fmt.Printf("[robin] 도구 실행 오류 (%s): %v\n", fc.Name, errVal)
-				}
-				if hooks.OnToolEvent != nil {
-					phase := "finished"
-					if errMsg != "" {
-						phase = "error"
-					}
-					hooks.OnToolEvent(ToolExecEvent{
-						SessionID:     sessionRoutingKey,
-						CallID:        fc.ID,
-						ToolName:      strings.TrimPrefix(fc.Name, "client:"),
-						ArgsBrief:     argsBrief,
-						Phase:         phase,
-						Error:         errMsg,
-						DurationMs:    time.Since(startedAt).Milliseconds(),
-						TimestampUnix: time.Now().Unix(),
-					})
-				}
-				var atts []proto.AttachmentInput
-				for _, a := range callResp.Attachments {
-					attName := a.Name
-					if attName == "" {
-						attName = fc.Name
-					}
-					atts = append(atts, proto.AttachmentInput{
-						BlobID:     a.BlobID,
-						FileType:   a.FileType,
-						MimeType:   a.MimeType,
-						FileSource: a.FileSource,
-						Name:       attName,
-					})
-				}
-				return proto.FunctionResponseInput{
-					Name:        callResp.Name,
-					ID:          callResp.ID,
-					Response:    callResp.Response,
-					Attachments: atts,
-					UIState:     callResp.UIState,
-				}
-			}
-
-			if canParallelizeToolBatch(ev.FunctionCalls) {
-				sem := make(chan struct{}, 4)
-				var batchWG sync.WaitGroup
-				for i, fc := range ev.FunctionCalls {
-					batchWG.Add(1)
-					go func(idx int, call proto.RemoteFunctionCall) {
-						defer batchWG.Done()
-						sem <- struct{}{}
-						defer func() { <-sem }()
-						results[idx] = execOne(idx, call)
-					}(i, fc)
-				}
-				batchWG.Wait()
-			} else {
-				for i, fc := range ev.FunctionCalls {
-					results[i] = execOne(i, fc)
-				}
-			}
-
-			resMsg := proto.EncodeRemoteToolResultRequest(c.buildMetadata(), results)
-			if err := sendFrame(resMsg); err != nil {
-				stateMu.Lock()
-				inToolExecution = false
-				stateMu.Unlock()
-				if hooks.OnToolCallEnd != nil {
-					hooks.OnToolCallEnd()
-				}
-				return makeRes(streamError, hadToolCalls, "", false, false, fmt.Errorf("도구 실행 결과 전송 실패: %w", err))
-			}
-			fmt.Printf("[robin] 도구 실행 결과 %d건 응답 완료\n", len(results))
-
-			stateMu.Lock()
-			inToolExecution = false
-			// 240초 롤오버가 지연되어 있더라도 턴 완료(SessionComplete)가 도착할 때까지 즉시 끊지 않고
-			// 안전 유예 타이머만 가동해 1회 갱신으로 수렴시킨다.
-			if rolloverDeferred && turnActive {
-				startDeferredGraceLocked()
-			}
-			stateMu.Unlock()
-			if hooks.OnToolCallEnd != nil {
-				hooks.OnToolCallEnd()
-			}
-		}
-
-		if ev.SessionComplete {
-			stateMu.Lock()
-			turnActive = false
-			rolloverDeferred = false
-			if graceTimer != nil {
-				graceTimer.Stop()
-				graceTimer = nil
-			}
-			closingForRenew = true
-			stateMu.Unlock()
-			rolloverTimer.Stop()
-
-			fmt.Printf("[robin] 턴 도구 실행 완료 수신 (conversation_id=%s) -> 스트림 정상 종료 후 갱신\n", ev.ConversationID)
-			if hooks.OnToolEvent != nil {
-				sid := ev.ConversationID
-				if sid == "" {
-					sid = sessionRoutingKey
-				}
-				hooks.OnToolEvent(ToolExecEvent{
-					SessionID:     sid,
-					ToolName:      "remote_session",
-					Phase:         "turn_completed",
-					TimestampUnix: time.Now().Unix(),
-				})
-			}
-			closeReqWrite()
-			gracefulEOF := drainResponseUntilEOF(resp.Body, c.streamGracefulCloseTimeout(), closeRespBody)
-			return makeRes(streamRenewAcrossTurns, hadToolCalls, "0", gracefulEOF, false, nil)
-		}
 	}
 }

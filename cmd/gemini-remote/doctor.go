@@ -37,7 +37,7 @@ type doctorReport struct {
 	Checks []doctorCheck `json:"checks"`
 }
 
-// diagnoseErrorHint는 gRPC/HTTP 오류 문구에서 가장 유력한 원인과 1차 조치 힌트를 분류한다.
+// diagnoseErrorHint classifies the most likely cause and a first remediation hint from gRPC/HTTP error text.
 func diagnoseErrorHint(checkName string, err error) string {
 	if err == nil {
 		return ""
@@ -47,23 +47,23 @@ func diagnoseErrorHint(checkName string, err error) string {
 	case strings.Contains(low, "unauthenticated") ||
 		strings.Contains(low, "401") ||
 		strings.Contains(low, "invalid_grant") ||
-		strings.Contains(low, "토큰"):
-		return "OAuth 토큰 만료/누락 가능성이 높습니다. 'gemini-remote login'을 다시 실행해 주세요."
+		strings.Contains(low, "token"):
+		return "OAuth token is likely expired or missing. Please run 'gemini-remote login' again."
 	case strings.Contains(low, "invalid_argument") ||
 		strings.Contains(low, "clienttype") ||
 		strings.Contains(low, "400"):
-		return "서버의 RequestMetadata 또는 app_version 요구사항 변경이 의심됩니다. docs/UPSTREAM_SYNC.md를 참고하세요."
+		return "Server RequestMetadata or app_version requirements may have changed. See docs/UPSTREAM_SYNC.md."
 	case strings.Contains(low, "unimplemented") || strings.Contains(low, "404"):
-		return "원격 RPC 경로 또는 엔드포인트 변경이 의심됩니다. 신버전 앱 프로토콜 Diff가 필요합니다."
+		return "Remote RPC path or endpoint may have changed. A protocol Diff against a newer app version is needed."
 	case strings.Contains(low, "permission_denied") || strings.Contains(low, "403"):
-		return "OAuth 스코프 부족 또는 계정 권한 제한이 의심됩니다. 'gemini-remote login'으로 스코프를 재동의해 주세요."
+		return "Missing OAuth scope or restricted account permissions suspected. Run 'gemini-remote login' to re-consent scopes."
 	case strings.Contains(low, "deadline") || strings.Contains(low, "timeout") || strings.Contains(low, "no such host"):
-		return "네트워크 연결 또는 프록시 설정을 확인해 주세요."
+		return "Please check your network connection or proxy settings."
 	default:
 		if checkName == "punctual_choose_server" {
-			return "Signaler 엔드포인트/헤더 변경 여부를 GEMINI_DEBUG_WIRE=1로 확인해 주세요."
+			return "Check whether the Signaler endpoint/headers changed using GEMINI_DEBUG_WIRE=1."
 		}
-		return "상세 와이어 확인이 필요하면 GEMINI_DEBUG_WIRE=1 환경변수로 재시도해 주세요."
+		return "Retry with GEMINI_DEBUG_WIRE=1 for detailed wire inspection."
 	}
 }
 
@@ -84,6 +84,19 @@ func runDoctorCheck(ctx context.Context, name string, fn func(context.Context) (
 	}
 }
 
+func checkConfigAndCredentials(cfg *config.Config) (doctorStatus, string, string) {
+	if strings.TrimSpace(cfg.DeviceID) == "" {
+		return doctorFail, "Device identifier is empty.", "Check or reinitialize the config file."
+	}
+	hasCreds := strings.TrimSpace(cfg.OAuthClientID) != "" && strings.TrimSpace(cfg.OAuthClientSecret) != ""
+	if !hasCreds {
+		return doctorWarn,
+			fmt.Sprintf("Config loaded (%d connected folders, no custom OAuth keys set — using built-in defaults)", len(cfg.ConnectedFolders)),
+			"If needed, run 'gemini-remote extract-keys <Gemini.app>' to refresh credentials."
+	}
+	return doctorPass, fmt.Sprintf("Config and OAuth credentials OK (%d connected folders)", len(cfg.ConnectedFolders)), ""
+}
+
 func handleDoctor(ctx context.Context, cfg *config.Config, authMgr *auth.Manager, args []string) {
 	jsonMode := false
 	for _, a := range args {
@@ -95,43 +108,33 @@ func handleDoctor(ctx context.Context, cfg *config.Config, authMgr *auth.Manager
 	checks := make([]doctorCheck, 0, 7)
 	robinCli := robin.NewClient(cfg, authMgr, nil, nil)
 
-	// 1. 설정 및 OAuth 자격증명 확인
+	// 1. Check config and OAuth credentials
 	checks = append(checks, runDoctorCheck(ctx, "config_and_credentials", func(_ context.Context) (doctorStatus, string, string) {
-		hasCreds := strings.TrimSpace(cfg.OAuthClientID) != "" && strings.TrimSpace(cfg.OAuthClientSecret) != ""
-		hasDevice := strings.TrimSpace(cfg.DeviceID) != ""
-		if !hasCreds {
-			return doctorWarn,
-				fmt.Sprintf("설정 로드됨 (연결 폴더 %d개, 사용자 지정 OAuth 키 미설정 — 내장 기본값 사용)", len(cfg.ConnectedFolders)),
-				"필요 시 'gemini-remote extract-keys <Gemini.app>'로 자격증명을 갱신할 수 있습니다."
-		}
-		if !hasDevice {
-			return doctorFail, "기기 식별자가 비어 있습니다.", "설정 파일을 확인하거나 재초기화해 주세요."
-		}
-		return doctorPass, fmt.Sprintf("설정 및 OAuth 자격증명 정상 (연결 폴더 %d개)", len(cfg.ConnectedFolders)), ""
+		return checkConfigAndCredentials(cfg)
 	}))
 
-	// 2. OAuth 토큰 유효성 및 갱신 점검
+	// 2. Check OAuth token validity and refresh
 	tokenOK := false
 	if ctx.Err() == nil {
 		checks = append(checks, runDoctorCheck(ctx, "oauth_token", func(c context.Context) (doctorStatus, string, string) {
 			tok, err := authMgr.AccessToken(c)
 			if err != nil {
-				return doctorFail, fmt.Sprintf("토큰 획득 실패: %v", err), diagnoseErrorHint("oauth_token", err)
+				return doctorFail, fmt.Sprintf("Failed to obtain token: %v", err), diagnoseErrorHint("oauth_token", err)
 			}
 			if strings.TrimSpace(tok) == "" {
-				return doctorFail, "빈 액세스 토큰 반환됨", "gemini-remote login을 다시 실행해 주세요."
+				return doctorFail, "Empty access token returned", "Please run 'gemini-remote login' again."
 			}
 			tokenOK = true
-			return doctorPass, "액세스 토큰 유효 (갱신 확인 완료)", ""
+			return doctorPass, "Access token valid (refresh verified)", ""
 		}))
 	}
 
 	if tokenOK && ctx.Err() == nil {
-		// 3. Robin GetUserStatus (모델/버전 호환성 확인)
+		// 3. Robin GetUserStatus (verify model/version compatibility)
 		checks = append(checks, runDoctorCheck(ctx, "robin_user_status", func(c context.Context) (doctorStatus, string, string) {
 			res, err := robinCli.GetUserStatus(c)
 			if err != nil {
-				return doctorFail, fmt.Sprintf("GetUserStatus 실패: %v", err), diagnoseErrorHint("robin_user_status", err)
+				return doctorFail, fmt.Sprintf("GetUserStatus failed: %v", err), diagnoseErrorHint("robin_user_status", err)
 			}
 			pickerCnt := 0
 			for _, m := range res.Models {
@@ -140,28 +143,28 @@ func handleDoctor(ctx context.Context, cfg *config.Config, authMgr *auth.Manager
 				}
 			}
 			if len(res.Models) == 0 {
-				return doctorWarn, "응답은 성공했으나 모델 목록이 비어 있습니다 (스키마 변경 가능성)", "GEMINI_DEBUG_WIRE=1로 GetUserStatus 응답 필드를 점검하세요."
+				return doctorWarn, "Request succeeded but model list is empty (possible schema change)", "Inspect GetUserStatus response fields with GEMINI_DEBUG_WIRE=1."
 			}
-			return doctorPass, fmt.Sprintf("정상 (모델 %d종, 선택기 표시 %d종)", len(res.Models), pickerCnt), ""
+			return doctorPass, fmt.Sprintf("OK (%d models, %d shown in picker)", len(res.Models), pickerCnt), ""
 		}))
 
-		// 4. Robin ListConversations (읽기 전용 1건 조회)
+		// 4. Robin ListConversations (read-only 1-item fetch)
 		if ctx.Err() == nil {
 			checks = append(checks, runDoctorCheck(ctx, "robin_conversations", func(c context.Context) (doctorStatus, string, string) {
 				res, err := robinCli.ListConversations(c, 1, "")
 				if err != nil {
-					return doctorFail, fmt.Sprintf("ListConversations 실패: %v", err), diagnoseErrorHint("robin_conversations", err)
+					return doctorFail, fmt.Sprintf("ListConversations failed: %v", err), diagnoseErrorHint("robin_conversations", err)
 				}
-				return doctorPass, fmt.Sprintf("정상 (샘플 조회 %d건)", len(res.Conversations)), ""
+				return doctorPass, fmt.Sprintf("OK (%d sample conversation(s) fetched)", len(res.Conversations)), ""
 			}))
 		}
 
-		// 5. GeminiNotifyService ListDevices (원격 기기 등록 상태 확인)
+		// 5. GeminiNotifyService ListDevices (verify remote device registration)
 		if ctx.Err() == nil {
 			checks = append(checks, runDoctorCheck(ctx, "robin_devices", func(c context.Context) (doctorStatus, string, string) {
 				devs, err := robinCli.ListDevices(c)
 				if err != nil {
-					return doctorFail, fmt.Sprintf("ListDevices 실패: %v", err), diagnoseErrorHint("robin_devices", err)
+					return doctorFail, fmt.Sprintf("ListDevices failed: %v", err), diagnoseErrorHint("robin_devices", err)
 				}
 				registeredSelf := false
 				for _, dev := range devs {
@@ -172,34 +175,34 @@ func handleDoctor(ctx context.Context, cfg *config.Config, authMgr *auth.Manager
 				}
 				if !registeredSelf {
 					return doctorWarn,
-						fmt.Sprintf("등록 기기 %d대 중 현재 PC 미등록", len(devs)),
-						"폰에서 이 PC를 원격 제어하려면 'gemini-remote register'를 실행하세요."
+						fmt.Sprintf("Current PC is not among %d registered device(s)", len(devs)),
+						"Run 'gemini-remote register' to control this PC remotely from your phone."
 				}
-				return doctorPass, fmt.Sprintf("정상 (등록 기기 %d대, 현재 PC 등록 확인됨)", len(devs)), ""
+				return doctorPass, fmt.Sprintf("OK (%d registered device(s), current PC confirmed)", len(devs)), ""
 			}))
 		}
 
-		// 6. Punctual chooseServer 엔드포인트 확인
+		// 6. Verify Punctual chooseServer endpoint
 		if ctx.Err() == nil {
 			checks = append(checks, runDoctorCheck(ctx, "punctual_choose_server", func(c context.Context) (doctorStatus, string, string) {
 				w := punctual.NewWatcher(authMgr, cfg.DeviceID)
 				if err := w.ProbeServer(c); err != nil {
-					return doctorFail, fmt.Sprintf("chooseServer 실패: %v", err), diagnoseErrorHint("punctual_choose_server", err)
+					return doctorFail, fmt.Sprintf("chooseServer failed: %v", err), diagnoseErrorHint("punctual_choose_server", err)
 				}
-				return doctorPass, "Signaler Punctual 서버 세션 협상 정상", ""
+				return doctorPass, "Signaler Punctual server session negotiation OK", ""
 			}))
 		}
 	}
 
-	// 7. 로컬 데몬 Unix 소켓 헬스체크 (미실행 시 WARN)
+	// 7. Local daemon Unix socket health check (WARN if not running)
 	if ctx.Err() == nil {
 		checks = append(checks, runDoctorCheck(ctx, "local_daemon_socket", func(c context.Context) (doctorStatus, string, string) {
 			sockPath, err := config.SocketPath()
 			if err != nil || sockPath == "" {
-				return doctorWarn, "소켓 경로를 결정할 수 없습니다.", ""
+				return doctorWarn, "Could not determine socket path.", ""
 			}
 			if _, err := os.Stat(sockPath); err != nil {
-				return doctorWarn, "로컬 데몬 소켓 미감지 (데몬 중지 상태)", "백그라운드 원격 연동·GUI를 쓰려면 'systemctl --user start gemini-remote.service'를 실행하세요."
+				return doctorWarn, "Local daemon socket not found (daemon stopped)", "Run 'systemctl --user start gemini-remote.service' to use background remote sync and GUI."
 			}
 			cli := &http.Client{
 				Timeout: 3 * time.Second,
@@ -212,20 +215,20 @@ func handleDoctor(ctx context.Context, cfg *config.Config, authMgr *auth.Manager
 			}
 			req, err := http.NewRequestWithContext(c, http.MethodGet, "http://unix/health", nil)
 			if err != nil {
-				return doctorFail, fmt.Sprintf("요청 생성 실패: %v", err), ""
+				return doctorFail, fmt.Sprintf("Failed to create request: %v", err), ""
 			}
 			resp, err := cli.Do(req)
 			if err != nil {
-				return doctorWarn, fmt.Sprintf("소켓 파일은 있으나 응답 없음: %v", err), "데몬을 재시작해 주세요: systemctl --user restart gemini-remote.service"
+				return doctorWarn, fmt.Sprintf("Socket file exists but is not responding: %v", err), "Restart the daemon: systemctl --user restart gemini-remote.service"
 			}
 			defer resp.Body.Close()
 			var payload struct {
 				OK bool `json:"ok"`
 			}
 			if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil || !payload.OK {
-				return doctorFail, fmt.Sprintf("/health 비정상 응답 (HTTP %d)", resp.StatusCode), "데몬 로그(journalctl --user -u gemini-remote)를 확인하세요."
+				return doctorFail, fmt.Sprintf("Abnormal /health response (HTTP %d)", resp.StatusCode), "Check daemon logs: journalctl --user -u gemini-remote"
 			}
-			return doctorPass, "로컬 IPC 소켓(/health) 응답 정상", ""
+			return doctorPass, "Local IPC socket (/health) OK", ""
 		}))
 	}
 
@@ -246,19 +249,19 @@ func handleDoctor(ctx context.Context, cfg *config.Config, authMgr *auth.Manager
 		enc, _ := json.MarshalIndent(report, "", "  ")
 		fmt.Println(string(enc))
 	} else {
-		fmt.Println("gemini-remote 프로토콜·연결 자가 진단")
+		fmt.Println("gemini-remote protocol & connectivity self-check")
 		fmt.Println("----------------------------------------")
 		for _, ch := range checks {
 			fmt.Printf("[%s] %-24s (%4dms) %s\n", ch.Status, ch.Name, ch.LatencyMs, ch.Detail)
 			if ch.Hint != "" {
-				fmt.Printf("       ↳ 힌트: %s\n", ch.Hint)
+				fmt.Printf("       ↳ Hint: %s\n", ch.Hint)
 			}
 		}
 		fmt.Println("----------------------------------------")
 		if allOK {
-			fmt.Println("결과: 핵심 프로토콜 및 인증 점검 통과")
+			fmt.Println("Result: core protocol and authentication checks passed")
 		} else {
-			fmt.Println("결과: 실패 항목이 감지되었습니다. 위 힌트와 docs/UPSTREAM_SYNC.md를 확인하세요.")
+			fmt.Println("Result: failures detected. See the hints above and docs/UPSTREAM_SYNC.md.")
 		}
 	}
 

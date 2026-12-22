@@ -2,12 +2,10 @@ package proto
 
 import (
 	"fmt"
-	"math"
-	"sort"
 	"strings"
 )
 
-// RemoteNotebook은 서버에 저장된 Gemini 노트북 항목이다.
+// RemoteNotebook represents a Gemini notebook stored on the server.
 type RemoteNotebook struct {
 	ID            string `json:"id"`
 	Title         string `json:"title"`
@@ -15,14 +13,14 @@ type RemoteNotebook struct {
 	SourceCount   int    `json:"source_count"`
 }
 
-// EncodeListGeminiNotebooksRequest는 서버 노트북 목록 조회 요청을 인코딩한다.
+// EncodeListGeminiNotebooksRequest encodes a request to list server notebooks.
 func EncodeListGeminiNotebooksRequest(metadata []byte) []byte {
 	b := NewBuilder()
 	b.AppendMessage(1, metadata)
 	return b.Bytes()
 }
 
-// DecodeListGeminiNotebooksResponse는 서버 노트북 목록 응답을 디코딩한다.
+// DecodeListGeminiNotebooksResponse decodes a list-notebooks response from the server.
 func DecodeListGeminiNotebooksResponse(data []byte) ([]RemoteNotebook, error) {
 	fields, err := ParseFields(data)
 	if err != nil {
@@ -60,7 +58,7 @@ func DecodeListGeminiNotebooksResponse(data []byte) ([]RemoteNotebook, error) {
 		}
 		if nb.ID != "" {
 			if nb.Title == "" {
-				nb.Title = "제목 없는 노트북"
+				nb.Title = "Untitled notebook"
 			}
 			out = append(out, nb)
 		}
@@ -68,7 +66,7 @@ func DecodeListGeminiNotebooksResponse(data []byte) ([]RemoteNotebook, error) {
 	return out, nil
 }
 
-// EncodeCreateGbhNotebookRequest는 서버 노트북 생성 요청을 인코딩한다.
+// EncodeCreateGbhNotebookRequest encodes a request to create a server notebook.
 func EncodeCreateGbhNotebookRequest(metadata []byte, title string) []byte {
 	b := NewBuilder()
 	b.AppendMessage(1, metadata)
@@ -76,7 +74,7 @@ func EncodeCreateGbhNotebookRequest(metadata []byte, title string) []byte {
 	return b.Bytes()
 }
 
-// DecodeCreateGbhNotebookResponse는 서버 노트북 생성 응답에서 생성된 노트북 정보를 디코딩한다.
+// DecodeCreateGbhNotebookResponse decodes the created notebook from a create-notebook response.
 func DecodeCreateGbhNotebookResponse(data []byte) (*RemoteNotebook, error) {
 	fields, err := ParseFields(data)
 	if err != nil {
@@ -113,12 +111,12 @@ func DecodeCreateGbhNotebookResponse(data []byte) (*RemoteNotebook, error) {
 		}
 	}
 	if nb.ID == "" {
-		return nil, fmt.Errorf("생성된 노트북 ID를 응답에서 찾을 수 없습니다")
+		return nil, fmt.Errorf("created notebook ID not found in response")
 	}
 	return nb, nil
 }
 
-// RemoteSchedule은 서버에 등록된 Gemini 예약 작업(RemySchedule) 정보다.
+// RemoteSchedule represents a Gemini scheduled task (RemySchedule) registered on the server.
 type RemoteSchedule struct {
 	ID                 string `json:"id"`
 	Title              string `json:"title"`
@@ -132,7 +130,7 @@ type RemoteSchedule struct {
 	LastConversationID string `json:"last_conversation_id,omitempty"`
 }
 
-// RecommendedSchedule은 서버가 제안하는 추천 예약 작업 템플릿이다.
+// RecommendedSchedule represents a recommended scheduled task template suggested by the server.
 type RecommendedSchedule struct {
 	ID          string `json:"id"`
 	Title       string `json:"title"`
@@ -140,14 +138,14 @@ type RecommendedSchedule struct {
 	Prompt      string `json:"prompt,omitempty"`
 }
 
-// EncodeListRemySchedulesRequest는 서버 예약 작업 목록 조회 요청을 인코딩한다.
+// EncodeListRemySchedulesRequest encodes a request to list server scheduled tasks.
 func EncodeListRemySchedulesRequest(metadata []byte) []byte {
 	b := NewBuilder()
 	b.AppendMessage(1, metadata)
 	return b.Bytes()
 }
 
-// DecodeListRemySchedulesResponse는 서버 예약 작업 목록 응답을 디코딩한다.
+// DecodeListRemySchedulesResponse decodes a list-scheduled-tasks response from the server.
 func DecodeListRemySchedulesResponse(data []byte) ([]RemoteSchedule, error) {
 	fields, err := ParseFields(data)
 	if err != nil {
@@ -225,7 +223,7 @@ func DecodeListRemySchedulesResponse(data []byte) ([]RemoteSchedule, error) {
 		}
 		if item.ID != "" {
 			if item.Title == "" {
-				item.Title = "예약된 작업"
+				item.Title = "Scheduled task"
 			}
 			out = append(out, item)
 		}
@@ -266,14 +264,14 @@ func decodeScheduleHourMinute(data []byte, timeField uint32) (int, int, bool) {
 	return 0, 0, false
 }
 
-// EncodeListRecommendedSchedulesRequest는 추천 예약 작업 목록 조회 요청을 인코딩한다.
+// EncodeListRecommendedSchedulesRequest encodes a request to list recommended scheduled tasks.
 func EncodeListRecommendedSchedulesRequest(metadata []byte) []byte {
 	b := NewBuilder()
 	b.AppendMessage(1, metadata)
 	return b.Bytes()
 }
 
-// DecodeListRecommendedSchedulesResponse는 추천 예약 작업 목록 응답을 디코딩한다.
+// DecodeListRecommendedSchedulesResponse decodes a list-recommended-schedules response from the server.
 func DecodeListRecommendedSchedulesResponse(data []byte) ([]RecommendedSchedule, error) {
 	fields, err := ParseFields(data)
 	if err != nil {
@@ -291,7 +289,7 @@ func DecodeListRecommendedSchedulesResponse(data []byte) ([]RecommendedSchedule,
 		var rec RecommendedSchedule
 		for _, sub := range rf {
 			switch sub.Num {
-			case 1: // Schedule 템플릿
+			case 1: // Schedule template
 				if sub.WireType == WireBytes {
 					sf, _ := ParseFields(sub.Bytes)
 					for _, s := range sf {
@@ -331,7 +329,7 @@ func DecodeListRecommendedSchedulesResponse(data []byte) ([]RecommendedSchedule,
 	return out, nil
 }
 
-// EncodeDeleteRemyScheduleRequest는 서버 예약 작업 삭제 요청을 인코딩한다.
+// EncodeDeleteRemyScheduleRequest encodes a request to delete a server scheduled task.
 func EncodeDeleteRemyScheduleRequest(metadata []byte, scheduleID string) []byte {
 	b := NewBuilder()
 	b.AppendMessage(1, metadata)
@@ -339,7 +337,7 @@ func EncodeDeleteRemyScheduleRequest(metadata []byte, scheduleID string) []byte 
 	return b.Bytes()
 }
 
-// EncodeExecuteRemyScheduleRequest는 서버 예약 작업 즉시 실행 요청을 인코딩한다.
+// EncodeExecuteRemyScheduleRequest encodes a request to run a server scheduled task immediately.
 func EncodeExecuteRemyScheduleRequest(metadata []byte, scheduleID string) []byte {
 	b := NewBuilder()
 	b.AppendMessage(1, metadata)
@@ -347,7 +345,7 @@ func EncodeExecuteRemyScheduleRequest(metadata []byte, scheduleID string) []byte
 	return b.Bytes()
 }
 
-// EncodeAddRecommendedScheduleRequest는 추천 예약 작업 추가 요청을 인코딩한다.
+// EncodeAddRecommendedScheduleRequest encodes a request to add a recommended scheduled task.
 func EncodeAddRecommendedScheduleRequest(metadata []byte, templateID string) []byte {
 	b := NewBuilder()
 	b.AppendMessage(1, metadata)
@@ -355,10 +353,10 @@ func EncodeAddRecommendedScheduleRequest(metadata []byte, templateID string) []b
 	return b.Bytes()
 }
 
-// AppArtifact는 서버 라이브러리(문서·Canvas·생성 미디어) 단일 항목이다.
+// AppArtifact represents a single item in the server library (document, Canvas, or generated media).
 type AppArtifact struct {
 	ID             string `json:"id"`
-	Kind           string `json:"kind"` // "document" 또는 "image"
+	Kind           string `json:"kind"` // "document" or "image"
 	Title          string `json:"title"`
 	URL            string `json:"url,omitempty"`
 	ContentPreview string `json:"content_preview,omitempty"`
@@ -368,7 +366,7 @@ type AppArtifact struct {
 	CreatedAtUnix  int64  `json:"created_at_unix"`
 }
 
-// EncodeListGeminiAppArtifactsRequest는 라이브러리 아티팩트(문서 f3=meta / 미디어 f4=meta) 조회 요청을 인코딩한다.
+// EncodeListGeminiAppArtifactsRequest encodes a request to list library artifacts (documents f3=meta / media f4=meta).
 func EncodeListGeminiAppArtifactsRequest(metadata []byte, pageSize int32, isMedia bool) []byte {
 	if pageSize <= 0 {
 		pageSize = 24
@@ -380,477 +378,5 @@ func EncodeListGeminiAppArtifactsRequest(metadata []byte, pageSize int32, isMedi
 	} else {
 		b.AppendMessage(3, metadata)
 	}
-	return b.Bytes()
-}
-
-// DecodeListGeminiAppArtifactsResponse는 라이브러리 아티팩트 조회 응답을 디코딩한다.
-func DecodeListGeminiAppArtifactsResponse(data []byte, isMedia bool) ([]AppArtifact, error) {
-	fields, err := ParseFields(data)
-	if err != nil {
-		return nil, err
-	}
-	out := []AppArtifact{}
-	for _, f := range fields {
-		if f.Num != 1 || f.WireType != WireBytes {
-			continue
-		}
-		af, err := ParseFields(f.Bytes)
-		if err != nil {
-			continue
-		}
-		item := AppArtifact{Kind: "document"}
-		if isMedia {
-			item.Kind = "image"
-		}
-		var artifactType uint64
-		for _, sub := range af {
-			switch sub.Num {
-			case 1: // {f1: conv_id, f2: req_id}
-				if sub.WireType == WireBytes {
-					item.ConversationID, item.RequestID = decodeResponseIdentifiers(sub.Bytes)
-				}
-			case 2: // Timestamp
-				if sub.WireType == WireBytes {
-					item.CreatedAtUnix = decodeTimestampSeconds(sub.Bytes)
-				}
-			case 3: // artifact type (1|2: media, 6: canvas document)
-				if sub.WireType == WireVarint {
-					artifactType = sub.Varint
-				}
-			case 4:
-				if sub.WireType == WireBytes {
-					item.Title = strings.TrimSpace(string(sub.Bytes))
-				}
-			case 5: // payload: f1=content_preview (문서), f2=image_url (미디어)
-				if sub.WireType == WireBytes {
-					pf, _ := ParseFields(sub.Bytes)
-					for _, p := range pf {
-						if p.WireType != WireBytes {
-							continue
-						}
-						switch p.Num {
-						case 1:
-							if item.ContentPreview == "" {
-								s := cleanArtifactPreview(string(p.Bytes))
-								if len([]rune(s)) > 300 {
-									s = string([]rune(s)[:300]) + "…"
-								}
-								item.ContentPreview = s
-							}
-						case 2:
-							if item.URL == "" {
-								item.URL = strings.TrimSpace(string(p.Bytes))
-							}
-						}
-					}
-				}
-			case 6:
-				if sub.WireType == WireBytes {
-					item.ResponseID = string(sub.Bytes)
-				}
-			}
-		}
-		if artifactType == 1 || artifactType == 2 || item.URL != "" {
-			item.Kind = "image"
-		} else if artifactType == 6 {
-			item.Kind = "document"
-		}
-		if item.Title == "" {
-			if item.Kind == "image" {
-				item.Title = "생성된 이미지"
-			} else {
-				item.Title = "Canvas 문서"
-			}
-		}
-		item.ID = fmt.Sprintf("art_%s_%s_%s", item.Kind, item.ConversationID, item.ResponseID)
-		if item.ConversationID != "" || item.URL != "" || item.ContentPreview != "" {
-			out = append(out, item)
-		}
-	}
-	return out, nil
-}
-
-// cleanArtifactPreview는 Canvas 문서 미리보기에서 마크다운 코드펜스와 HTML 보일러플레이트를 정제한다.
-func cleanArtifactPreview(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
-	if strings.HasPrefix(s, "```") {
-		if nl := strings.IndexByte(s, '\n'); nl >= 0 {
-			s = strings.TrimSpace(s[nl+1:])
-		} else {
-			// 단일 줄 코드펜스 헤더만 있을 경우 펜스 토큰 제거
-			s = strings.TrimSpace(strings.TrimPrefix(s, "```"))
-			if sp := strings.IndexByte(s, ' '); sp > 0 && sp < 16 {
-				head := asciiLowerString(s[:sp])
-				if head == "html" || head == "markdown" || head == "md" || head == "jsx" || head == "tsx" || head == "javascript" || head == "python" {
-					s = strings.TrimSpace(s[sp+1:])
-				}
-			}
-		}
-	}
-	s = strings.TrimSpace(strings.TrimSuffix(s, "```"))
-	isHTML := hasPrefixFoldASCII(s, "<!doctype html") ||
-		hasPrefixFoldASCII(s, "<html") ||
-		hasPrefixFoldASCII(s, "<div") ||
-		hasPrefixFoldASCII(s, "<section") ||
-		hasPrefixFoldASCII(s, "<main") ||
-		hasPrefixFoldASCII(s, "<article") ||
-		hasPrefixFoldASCII(s, "<body") ||
-		hasPrefixFoldASCII(s, "<header") ||
-		hasPrefixFoldASCII(s, "<h1") ||
-		hasPrefixFoldASCII(s, "<svg")
-	if isHTML {
-		// <title> 우선 추출, 없으면 <style>/<script>를 제외한 가시 텍스트 추출
-		if ti := indexFoldASCII(s, "<title>"); ti >= 0 {
-			rest := s[ti+len("<title>"):]
-			if end := indexFoldASCII(rest, "</title>"); end >= 0 {
-				if title := strings.TrimSpace(rest[:end]); title != "" {
-					return "HTML · " + title
-				}
-			}
-		}
-		if bi := indexFoldASCII(s, "<body"); bi >= 0 {
-			if gt := strings.IndexByte(s[bi:], '>'); gt >= 0 {
-				s = s[bi+gt+1:]
-			}
-		}
-		s = stripHTMLTagsForPreview(s)
-	}
-	return strings.TrimSpace(strings.Join(strings.Fields(s), " "))
-}
-
-func asciiLowerByte(b byte) byte {
-	if b >= 'A' && b <= 'Z' {
-		return b + ('a' - 'A')
-	}
-	return b
-}
-
-func asciiLowerString(s string) string {
-	b := []byte(s)
-	for i := range b {
-		b[i] = asciiLowerByte(b[i])
-	}
-	return string(b)
-}
-
-// hasPrefixFoldASCII는 비-ASCII 유니코드 바이트 길이를 변형하지 않고 ASCII 대소문자만 무시해 접두사를 비교한다.
-func hasPrefixFoldASCII(s, lowerPrefix string) bool {
-	if len(s) < len(lowerPrefix) {
-		return false
-	}
-	for i := 0; i < len(lowerPrefix); i++ {
-		if asciiLowerByte(s[i]) != lowerPrefix[i] {
-			return false
-		}
-	}
-	return true
-}
-
-// indexFoldASCII는 소문자 ASCII 부분 문자열을 원본 s의 정확한 바이트 인덱스로 탐색한다.
-func indexFoldASCII(s, lowerSub string) int {
-	n := len(lowerSub)
-	if n == 0 {
-		return 0
-	}
-	if n > len(s) {
-		return -1
-	}
-	limit := len(s) - n
-	first := lowerSub[0]
-	for i := 0; i <= limit; i++ {
-		if asciiLowerByte(s[i]) != first {
-			continue
-		}
-		matched := true
-		for j := 1; j < n; j++ {
-			if asciiLowerByte(s[i+j]) != lowerSub[j] {
-				matched = false
-				break
-			}
-		}
-		if matched {
-			return i
-		}
-	}
-	return -1
-}
-
-// findClosingBlockTagEnd는 </tagName ...> 닫는 태그의 끝 직후 바이트 오프셋을 반환한다.
-func findClosingBlockTagEnd(s, lowerTag string) int {
-	needle := "</" + lowerTag
-	pos := 0
-	for pos < len(s) {
-		idx := indexFoldASCII(s[pos:], needle)
-		if idx < 0 {
-			return -1
-		}
-		after := pos + idx + len(needle)
-		if after >= len(s) {
-			return -1
-		}
-		next := s[after]
-		if next == '>' {
-			return after + 1
-		}
-		if next == ' ' || next == '\t' || next == '\n' || next == '\r' || next == '/' {
-			if gt := strings.IndexByte(s[after:], '>'); gt >= 0 {
-				return after + gt + 1
-			}
-			return -1
-		}
-		pos = after
-	}
-	return -1
-}
-
-func stripHTMLTagsForPreview(s string) string {
-	var out strings.Builder
-	for i := 0; i < len(s); {
-		if s[i] != '<' {
-			out.WriteByte(s[i])
-			i++
-			continue
-		}
-		gt := strings.IndexByte(s[i+1:], '>')
-		if gt < 0 {
-			break
-		}
-		tagContent := strings.TrimSpace(s[i+1 : i+1+gt])
-		tagEnd := i + 1 + gt + 1
-		out.WriteByte(' ')
-
-		// self-closing 태그(<script .../>)가 아닌 <style>/<script> 블록 본문은 통째로 건너뛴다.
-		if len(tagContent) > 0 && tagContent[0] != '/' && tagContent[len(tagContent)-1] != '/' {
-			nameEnd := 0
-			for nameEnd < len(tagContent) {
-				c := tagContent[nameEnd]
-				if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '/' {
-					break
-				}
-				nameEnd++
-			}
-			tagName := asciiLowerString(tagContent[:nameEnd])
-			if tagName == "style" || tagName == "script" {
-				closeEnd := findClosingBlockTagEnd(s[tagEnd:], tagName)
-				if closeEnd < 0 {
-					break
-				}
-				i = tagEnd + closeEnd
-				continue
-			}
-		}
-		i = tagEnd
-	}
-	return out.String()
-}
-
-// UsageBucket은 계정 사용량 한도 단일 버킷(현재 세션/주간 한도)이다.
-type UsageBucket struct {
-	BucketType   int32   `json:"bucket_type"` // 1: 현재 사용량, 2: 주간 한도
-	Label        string  `json:"label"`
-	UsedRatio    float32 `json:"used_ratio"` // 0.0 ~ 1.0
-	ResetAtUnix  int64   `json:"reset_at_unix,omitempty"`
-	RemainingVal int64   `json:"remaining_val,omitempty"`
-	MaxVal       int64   `json:"max_val,omitempty"`
-}
-
-// UsageInfo는 GetUsageInfo 응답에서 디코딩한 사용량 요약 정보다.
-type UsageInfo struct {
-	Buckets    []UsageBucket `json:"buckets"`
-	NoticeText string        `json:"notice_text,omitempty"`
-	SupportURL string        `json:"support_url,omitempty"`
-}
-
-// EncodeGetUsageInfoRequest는 계정 사용량 한도 조회 요청을 인코딩한다.
-func EncodeGetUsageInfoRequest(metadata []byte) []byte {
-	b := NewBuilder()
-	b.AppendMessage(1, metadata)
-	return b.Bytes()
-}
-
-// DecodeGetUsageInfoResponse는 계정 사용량 한도 응답을 디코딩한다.
-func DecodeGetUsageInfoResponse(data []byte) (*UsageInfo, error) {
-	fields, err := ParseFields(data)
-	if err != nil {
-		return nil, err
-	}
-	info := &UsageInfo{Buckets: []UsageBucket{}}
-	for _, f := range fields {
-		switch f.Num {
-		case 3: // repeated UsageBucket
-			if f.WireType != WireBytes {
-				continue
-			}
-			bf, err := ParseFields(f.Bytes)
-			if err != nil {
-				continue
-			}
-			var b UsageBucket
-			for _, sub := range bf {
-				switch sub.Num {
-				case 1:
-					if sub.WireType == WireVarint {
-						b.BucketType = int32(sub.Varint)
-					}
-				case 2:
-					if sub.WireType == WireBytes {
-						df, _ := ParseFields(sub.Bytes)
-						for _, d := range df {
-							switch d.Num {
-							case 1:
-								if d.WireType == WireBytes {
-									b.ResetAtUnix = decodeTimestampSeconds(d.Bytes)
-								}
-							case 2:
-								if d.WireType == WireFixed32 {
-									b.UsedRatio = math.Float32frombits(d.Fixed32)
-								}
-							case 3:
-								if d.WireType == WireBytes {
-									b.Label = strings.TrimSpace(string(d.Bytes))
-								}
-							case 5:
-								if d.WireType == WireVarint {
-									b.RemainingVal = int64(d.Varint)
-								}
-							case 6:
-								if d.WireType == WireVarint {
-									b.MaxVal = int64(d.Varint)
-								}
-							}
-						}
-					}
-				}
-			}
-			if b.Label == "" {
-				switch b.BucketType {
-				case 1:
-					b.Label = "현재 사용량"
-				case 2:
-					b.Label = "주간 한도"
-				default:
-					b.Label = "사용량 한도"
-				}
-			}
-			ratio := float64(b.UsedRatio)
-			if math.IsNaN(ratio) || math.IsInf(ratio, 0) || b.UsedRatio < 0 {
-				b.UsedRatio = 0
-			} else if b.UsedRatio > 1 {
-				b.UsedRatio = 1
-			}
-			info.Buckets = append(info.Buckets, b)
-		case 4: // 안내 문구 & 지원 링크
-			if f.WireType == WireBytes {
-				nf, _ := ParseFields(f.Bytes)
-				for _, n := range nf {
-					if n.WireType != WireBytes {
-						continue
-					}
-					switch n.Num {
-					case 1:
-						info.NoticeText = strings.TrimSpace(string(n.Bytes))
-					case 2:
-						info.SupportURL = strings.TrimSpace(string(n.Bytes))
-					}
-				}
-			}
-		}
-	}
-	// 서버 응답의 field 3은 protobuf map 엔트리로 직렬화되어 순회 순서가 비결정적이므로
-	// BucketType 기준(1: 현재 사용량, 2: 주간 한도, 그 외 오름차순)으로 안정 정렬한다.
-	sort.SliceStable(info.Buckets, func(i, j int) bool {
-		return usageBucketSortKey(info.Buckets[i]) < usageBucketSortKey(info.Buckets[j])
-	})
-	return info, nil
-}
-
-func usageBucketSortKey(b UsageBucket) int32 {
-	if b.BucketType > 0 {
-		return b.BucketType
-	}
-	switch strings.TrimSpace(b.Label) {
-	case "현재 사용량", "Current usage":
-		return 1
-	case "주간 한도", "Weekly limit":
-		return 2
-	default:
-		return math.MaxInt32
-	}
-}
-
-// EncodeCreateSharedConversationRequest는 대화 공유 링크 생성 요청을 인코딩한다.
-func EncodeCreateSharedConversationRequest(metadata []byte, conversationID, title string) []byte {
-	convTarget := NewBuilder()
-	convTarget.AppendString(1, conversationID)
-
-	target := NewBuilder()
-	target.AppendMessage(1, convTarget.Bytes())
-
-	b := NewBuilder()
-	b.AppendMessage(1, target.Bytes())
-	b.AppendString(2, strings.TrimSpace(title))
-	b.AppendMessage(4, metadata)
-	return b.Bytes()
-}
-
-// DecodeCreateSharedConversationResponse는 공유 링크 생성 응답에서 공유 URL/ID를 추출한다.
-func DecodeCreateSharedConversationResponse(data []byte) (string, error) {
-	fields, err := ParseFields(data)
-	if err != nil {
-		return "", err
-	}
-	var shareID, shareURL string
-	for _, f := range fields {
-		if f.WireType != WireBytes {
-			continue
-		}
-		s := strings.TrimSpace(string(f.Bytes))
-		if strings.HasPrefix(s, "https://") {
-			shareURL = s
-			break
-		}
-		if f.Num == 1 && s != "" && !strings.ContainsAny(s, "\x00\n\r") {
-			shareID = s
-		}
-		if sub, serr := ParseFields(f.Bytes); serr == nil {
-			for _, sf := range sub {
-				if sf.WireType == WireBytes {
-					ss := strings.TrimSpace(string(sf.Bytes))
-					if strings.HasPrefix(ss, "https://") {
-						shareURL = ss
-						break
-					}
-				}
-			}
-		}
-	}
-	if shareURL != "" {
-		return shareURL, nil
-	}
-	if shareID != "" {
-		return "https://gemini.google.com/share/" + shareID, nil
-	}
-	return "", fmt.Errorf("공유 URL을 응답에서 찾을 수 없습니다")
-}
-
-// EncodeWriteFeedbackRequest는 응답 좋아요/싫어요 피드백 전송 요청을 인코딩한다.
-func EncodeWriteFeedbackRequest(metadata []byte, conversationID, requestID, responseID string, positive bool, comment string) []byte {
-	ids := NewBuilder()
-	ids.AppendString(1, conversationID)
-	ids.AppendString(2, requestID)
-	ids.AppendString(3, responseID)
-
-	b := NewBuilder()
-	b.AppendMessage(1, ids.Bytes())
-	if positive {
-		b.AppendInt32(2, 1)
-	} else {
-		b.AppendInt32(2, 2)
-	}
-	b.AppendString(3, strings.TrimSpace(comment))
-	b.AppendMessage(4, metadata)
 	return b.Bytes()
 }
