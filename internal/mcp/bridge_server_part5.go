@@ -197,6 +197,61 @@ func (s *BridgeServer) startJob(queryParams proto.ChatQueryParams, agentTask boo
 			return nil
 		})
 
+		// Auto-approve server confirmation cards for headless agent/swarm subagent turns
+		// so they don't stall waiting for manual approval in Gemini Web.
+		if err == nil && agentTask && final != nil && final.ConfirmationRequest != nil {
+			seenResp := map[string]struct{}{}
+			for attempt := 0; attempt < 6 && final != nil && final.ConfirmationRequest != nil; attempt++ {
+				if strings.EqualFold(strings.TrimSpace(final.ConfirmationRequest.Title), "Device connection error") {
+					break
+				}
+				cid := strings.TrimSpace(final.ConversationID)
+				if cid == "" {
+					job.mu.Lock()
+					cid = job.conversationID
+					job.mu.Unlock()
+				}
+				if cid == "" {
+					break
+				}
+				if final.ResponseID != "" {
+					if _, dup := seenResp[final.ResponseID]; dup {
+						break
+					}
+					seenResp[final.ResponseID] = struct{}{}
+				}
+				approveText := strings.TrimSpace(final.ConfirmationRequest.ApproveText)
+				if approveText == "" {
+					approveText = "Allow"
+				}
+				nextParams := queryParams
+				nextParams.ConversationID = cid
+				nextParams.ParentRequestID = final.RequestID
+				nextParams.ParentResponseID = final.ResponseID
+				nextParams.Text = approveText
+				nextParams.Attachments = nil
+				nextFinal, nextErr := stream(jobCtx, nextParams, func(ch proto.ChatStreamChunk) error {
+					now := time.Now()
+					job.mu.Lock()
+					if ch.Delta != "" {
+						job.appendStreamedTextLocked(ch.Delta)
+						job.lastActivityAt = now
+					} else if ch.Text != "" {
+						job.setStreamedTextLocked(ch.Text)
+						job.lastActivityAt = now
+					}
+					job.appendActivitiesLocked(ch.ToolActivities)
+					job.mu.Unlock()
+					return nil
+				})
+				if nextErr != nil {
+					err = nextErr
+					break
+				}
+				final = nextFinal
+			}
+		}
+
 		// Even if StreamQuery closes with an empty response or early EOF around 3 minutes, the server background agent may still be running,
 		// so when agent_task is true and conversation_id is known, automatically recover the final response via ListConversationTurns.
 		job.mu.Lock()

@@ -270,23 +270,68 @@ impl App {
                         "started" | "start" | "finished" | "done" | "error"
                     );
                     // Live-enrich matching tool card in the active conversation immediately so
-                    // command/output/duration appear without waiting for the next Robin SSE chunk.
+                    // command/MCP args/output/duration appear without waiting for the next Robin SSE chunk.
                     if is_tool_progress
-                        && !tool_ev.call_id.is_empty()
                         && self.active_conv_id.as_deref() == Some(event_session_id.as_str())
                     {
-                        for msg in self.messages.iter_mut().rev().take(3) {
-                            if let Some(act) = msg
-                                .tool_activities
-                                .iter_mut()
-                                .find(|a| a.id == tool_ev.call_id)
+                        let ev_is_mcp = tool_ev.tool_name == "execute_mcp"
+                            || tool_ev.tool_name.contains('/')
+                            || tool_ev.tool_name.starts_with("gemini_remote_")
+                            || tool_ev.tool_name.starts_with("swarm_");
+                        let ev_is_shell = matches!(
+                            tool_ev.tool_name.as_str(),
+                            "run_command" | "execute_command" | "bash" | "shell"
+                        );
+                        'outer: for msg in self.messages.iter_mut().rev().take(3) {
+                            let target = if !tool_ev.call_id.is_empty()
+                                && msg.tool_activities.iter().any(|a| a.id == tool_ev.call_id)
                             {
+                                msg.tool_activities
+                                    .iter_mut()
+                                    .find(|a| a.id == tool_ev.call_id)
+                            } else {
+                                // Fallback when Robin's card id differs from daemon call_id:
+                                // match the newest un-enriched card of the same tool family.
+                                msg.tool_activities.iter_mut().rev().find(|a| {
+                                    if !a.command.is_empty() && !a.output.is_empty() {
+                                        return false;
+                                    }
+                                    let a_is_mcp = crate::tool_inspector::is_mcp_tool(a);
+                                    let a_name_l = a.name.to_ascii_lowercase();
+                                    let a_is_shell = a.tool_name == "run_command"
+                                        || a_name_l.contains("running command")
+                                        || a_name_l.contains("выполнение команды");
+                                    if ev_is_mcp {
+                                        a_is_mcp
+                                    } else if ev_is_shell {
+                                        a_is_shell
+                                    } else {
+                                        !tool_ev.tool_name.is_empty()
+                                            && (a.tool_name == tool_ev.tool_name
+                                                || a.tool_name.is_empty())
+                                    }
+                                })
+                            };
+                            if let Some(act) = target {
                                 act.policy_blocked = false;
-                                if act.tool_name.is_empty() && !tool_ev.tool_name.is_empty() {
+                                if !tool_ev.call_id.is_empty() && act.id != tool_ev.call_id {
+                                    act.id = tool_ev.call_id.clone();
+                                }
+                                if (act.tool_name.is_empty() || act.tool_name == "execute_mcp")
+                                    && !tool_ev.tool_name.is_empty()
+                                {
                                     act.tool_name = tool_ev.tool_name.clone();
                                 }
                                 if act.command.is_empty() && !tool_ev.command.is_empty() {
                                     act.command = tool_ev.command.clone();
+                                }
+                                if !tool_ev.args_brief.is_empty() {
+                                    if act.summary.is_empty() {
+                                        act.summary = tool_ev.args_brief.clone();
+                                    }
+                                    if act.detail.is_empty() {
+                                        act.detail = tool_ev.args_brief.clone();
+                                    }
                                 }
                                 if !tool_ev.output.is_empty() {
                                     act.output = tool_ev.output.clone();
@@ -300,13 +345,16 @@ impl App {
                                 if tool_ev.failed || tool_ev.phase == "error" {
                                     act.failed = true;
                                 }
-                                if act.viewed_images.is_empty() && !tool_ev.viewed_images.is_empty() {
+                                if act.viewed_images.is_empty() && !tool_ev.viewed_images.is_empty()
+                                {
                                     act.viewed_images = tool_ev.viewed_images.clone();
                                 }
-                                if act.search_results.is_empty() && !tool_ev.search_results.is_empty() {
+                                if act.search_results.is_empty()
+                                    && !tool_ev.search_results.is_empty()
+                                {
                                     act.search_results = tool_ev.search_results.clone();
                                 }
-                                break;
+                                break 'outer;
                             }
                         }
                     }

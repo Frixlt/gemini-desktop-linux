@@ -84,6 +84,37 @@ impl App {
                         } else {
                             conf.title.clone()
                         };
+                        let is_collapsed_history =
+                            !interactive && !self.expanded_confirmation_msgs.contains(&idx);
+                        if is_collapsed_history {
+                            let pill = button(
+                                row![
+                                    Icon::Check.view(12.5, text_muted),
+                                    text(title_str)
+                                        .size(12.0)
+                                        .font(font_medium())
+                                        .color(text_secondary),
+                                    Icon::ChevronDown.view(12.5, text_muted),
+                                ]
+                                .spacing(6)
+                                .align_y(Alignment::Center),
+                            )
+                            .on_press(Message::ToggleConfirmationExpand(idx))
+                            .padding([4, 10])
+                            .style(move |_, status| {
+                                let mut st = ghost_btn_style(status, bg_hover, text_secondary, 12.0);
+                                if st.background.is_none() {
+                                    st.background = Some(Background::Color(bg_thought));
+                                }
+                                st.border = Border {
+                                    radius: 12.0.into(),
+                                    width: 1.0,
+                                    color: border_subtle,
+                                };
+                                st
+                            });
+                            content = content.push(pill);
+                        } else {
                         let approve_lbl = if conf.approve_text.trim().is_empty() {
                             t(loc, "Allow").to_string()
                         } else {
@@ -94,13 +125,27 @@ impl App {
                         } else {
                             conf.deny_text.clone()
                         };
-                        let mut card_col = column![
+                        let mut hdr_row = row![
                             text(title_str)
                                 .size(14.0)
                                 .font(font_semibold())
                                 .color(text_primary),
+                            space::horizontal(),
                         ]
-                        .spacing(8);
+                        .spacing(8)
+                        .align_y(Alignment::Center)
+                        .width(Fill);
+                        if !interactive {
+                            hdr_row = hdr_row.push(
+                                button(Icon::ChevronUp.view(13.0, text_muted))
+                                    .on_press(Message::ToggleConfirmationExpand(idx))
+                                    .padding([2, 6])
+                                    .style(move |_, status| {
+                                        ghost_btn_style(status, bg_hover, text_secondary, 6.0)
+                                    }),
+                            );
+                        }
+                        let mut card_col = column![hdr_row].spacing(8);
                         if !conf.description.trim().is_empty() {
                             card_col = card_col.push(
                                 text(&conf.description)
@@ -320,6 +365,7 @@ impl App {
                                     ..container::Style::default()
                                 }),
                         );
+                        }
                     }
 
                     if let Some(fu) = &msg.follow_up {

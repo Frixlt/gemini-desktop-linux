@@ -151,12 +151,14 @@ func SelectBestProfileFrom(store *Store, requested string, externalOrchestrator 
 
 // RemoteChatRequest mirrors localapi /v1/chat/stream for cross-profile dispatch.
 type RemoteChatRequest struct {
-	Text           string   `json:"text"`
-	ConversationID string   `json:"conversation_id,omitempty"`
-	Temporary      bool     `json:"temporary,omitempty"`
-	AgentTask      bool     `json:"agent_task,omitempty"`
-	ThinkingLevel  int32    `json:"thinking_level,omitempty"`
-	FilePaths      []string `json:"file_paths,omitempty"`
+	Text             string   `json:"text"`
+	ConversationID   string   `json:"conversation_id,omitempty"`
+	ParentRequestID  string   `json:"parent_request_id,omitempty"`
+	ParentResponseID string   `json:"parent_response_id,omitempty"`
+	Temporary        bool     `json:"temporary,omitempty"`
+	AgentTask        bool     `json:"agent_task,omitempty"`
+	ThinkingLevel    int32    `json:"thinking_level,omitempty"`
+	FilePaths        []string `json:"file_paths,omitempty"`
 }
 
 // RemoteChatResult captures the completed response from another profile's daemon.
@@ -168,27 +170,76 @@ type RemoteChatResult struct {
 }
 
 // RemoteStreamChat executes a chat turn on another local profile's daemon over its Unix socket.
+// When AgentTask is true and the server pauses on a tool confirmation card, it automatically
+// sends the approval reply (up to 6 times per turn) so headless swarm subagents don't stall.
 func RemoteStreamChat(ctx context.Context, sockPath string, req RemoteChatRequest) (*RemoteChatResult, error) {
+	const maxAutoApprovals = 6
+	curReq := req
+	seenRespIDs := make(map[string]struct{}, maxAutoApprovals)
+
+	for attempt := 0; attempt <= maxAutoApprovals; attempt++ {
+		res, conf, err := remoteStreamChatOnce(ctx, sockPath, curReq)
+		if err != nil {
+			return nil, err
+		}
+		if !curReq.AgentTask || conf == nil || res.ConversationID == "" {
+			return res, nil
+		}
+		if strings.EqualFold(strings.TrimSpace(conf.Title), "Device connection error") {
+			return res, nil
+		}
+		if res.ResponseID != "" {
+			if _, dup := seenRespIDs[res.ResponseID]; dup {
+				return res, nil
+			}
+			seenRespIDs[res.ResponseID] = struct{}{}
+		}
+		approveText := strings.TrimSpace(conf.ApproveText)
+		if approveText == "" {
+			approveText = "Allow"
+		}
+		curReq.ConversationID = res.ConversationID
+		curReq.ParentRequestID = res.RequestID
+		curReq.ParentResponseID = res.ResponseID
+		curReq.Text = approveText
+		curReq.FilePaths = nil
+	}
+	return remoteStreamChatOnceResultOnly(ctx, sockPath, curReq)
+}
+
+type remoteConfirmationHint struct {
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	Command     string `json:"command"`
+	ApproveText string `json:"approve_text"`
+}
+
+func remoteStreamChatOnceResultOnly(ctx context.Context, sockPath string, req RemoteChatRequest) (*RemoteChatResult, error) {
+	res, _, err := remoteStreamChatOnce(ctx, sockPath, req)
+	return res, err
+}
+
+func remoteStreamChatOnce(ctx context.Context, sockPath string, req RemoteChatRequest) (*RemoteChatResult, *remoteConfirmationHint, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	client := sharedUnixHTTPClient(sockPath)
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://unix/v1/chat/stream", bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("cross-profile dial failed (%s): %w", sockPath, err)
+		return nil, nil, fmt.Errorf("cross-profile dial failed (%s): %w", sockPath, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 400 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("cross-profile chat error (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return nil, nil, fmt.Errorf("cross-profile chat error (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 
 	sc := bufio.NewScanner(resp.Body)
@@ -212,9 +263,9 @@ func RemoteStreamChat(ctx context.Context, sockPath string, req RemoteChatReques
 			}
 			_ = json.Unmarshal([]byte(payload), &e)
 			if e.Error != "" {
-				return nil, fmt.Errorf("cross-profile stream error: %s", e.Error)
+				return nil, nil, fmt.Errorf("cross-profile stream error: %s", e.Error)
 			}
-			return nil, fmt.Errorf("cross-profile stream error: %s", payload)
+			return nil, nil, fmt.Errorf("cross-profile stream error: %s", payload)
 		case "chunk":
 			var c struct {
 				Text           string `json:"text"`
@@ -241,11 +292,13 @@ func RemoteStreamChat(ctx context.Context, sockPath string, req RemoteChatReques
 			}
 		case "done":
 			var d struct {
-				Text           string `json:"text"`
-				ConversationID string `json:"conversation_id"`
-				RequestID      string `json:"request_id"`
-				ResponseID     string `json:"response_id"`
+				Text                string                  `json:"text"`
+				ConversationID      string                  `json:"conversation_id"`
+				RequestID           string                  `json:"request_id"`
+				ResponseID          string                  `json:"response_id"`
+				ConfirmationRequest *remoteConfirmationHint `json:"confirmation_request"`
 			}
+			var conf *remoteConfirmationHint
 			if json.Unmarshal([]byte(payload), &d) == nil {
 				if d.Text != "" {
 					result.Text = d.Text
@@ -259,12 +312,13 @@ func RemoteStreamChat(ctx context.Context, sockPath string, req RemoteChatReques
 				if d.ResponseID != "" {
 					result.ResponseID = d.ResponseID
 				}
+				conf = d.ConfirmationRequest
 			}
-			return &result, nil
+			return &result, conf, nil
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return &result, nil
+	return &result, nil, nil
 }
