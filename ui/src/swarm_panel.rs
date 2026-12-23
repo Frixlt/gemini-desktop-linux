@@ -2,11 +2,12 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use iced::widget::{
-    button, canvas, column, container, image, row, scrollable, slider, space, text, text_input,
+    button, canvas, column, container, image, mouse_area, row, scrollable, slider, space, stack,
+    text, text_input,
 };
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Fill, Length, Rectangle, Renderer,
-    Theme,
+    Shadow, Theme, Vector,
 };
 
 use crate::icons::Icon;
@@ -60,6 +61,10 @@ pub struct SwarmPanelState {
     pub channel_filter: Option<String>,
     pub board_scroll_paused: bool,
     pub post_draft: String,
+    pub delete_confirm_swarm_id: Option<String>,
+    pub delete_confirm_chat_count: usize,
+    pub delete_confirm_include_chats: bool,
+    pub deleting_swarm: bool,
 }
 
 impl SwarmPanelState {
@@ -255,6 +260,18 @@ impl App {
                 )
                 .on_press_maybe((!self.swarm.stopping).then_some(Message::StopActiveSwarm))
                 .padding([4, 8])
+                .style(move |_, status| ghost_btn_style(status, bg_hover, danger, 8.0)),
+            );
+        }
+
+        if let Some(selected_sid) = self.swarm.selected_swarm_id.clone().filter(|_| has_selected) {
+            header_actions = header_actions.push(
+                button(
+                    container(Icon::Trash.view(14.0, Color { a: 0.85, ..danger })).center(Fill),
+                )
+                .on_press(Message::OpenDeleteSwarmConfirm(selected_sid))
+                .width(Length::Fixed(28.0))
+                .height(Length::Fixed(28.0))
                 .style(move |_, status| ghost_btn_style(status, bg_hover, danger, 8.0)),
             );
         }
@@ -1995,6 +2012,247 @@ impl App {
                 },
                 ..container::Style::default()
             })
+            .into()
+    }
+
+    /// Confirmation modal for deleting a Swarm session with an optional checkbox to also delete its chats.
+    pub(crate) fn view_swarm_delete_modal(&self) -> Element<'_, Message> {
+        let Some(swarm_id) = self.swarm.delete_confirm_swarm_id.as_deref() else {
+            return space::horizontal().into();
+        };
+        let pal = &self.palette;
+        let bg_popover = pal.bg_popover;
+        let bg_chip = pal.bg_chip;
+        let bg_hover = pal.bg_hover;
+        let border_subtle = pal.border_subtle;
+        let text_primary = pal.text_primary;
+        let text_strong = pal.text_strong;
+        let text_secondary = pal.text_secondary;
+        let text_muted = pal.text_muted;
+        let danger = pal.danger;
+        let danger_soft = Color::from_rgba(danger.r, danger.g, danger.b, 0.14);
+        let deleting = self.swarm.deleting_swarm;
+        let include_chats = self.swarm.delete_confirm_include_chats;
+        let chat_count = self.swarm.delete_confirm_chat_count;
+
+        let backdrop_content = container(space::horizontal())
+            .width(Fill)
+            .height(Fill)
+            .style(|_| container::Style {
+                background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.50))),
+                ..container::Style::default()
+            });
+        let backdrop: Element<'_, Message> = if deleting {
+            backdrop_content.into()
+        } else {
+            mouse_area(backdrop_content)
+                .on_press(Message::CancelDeleteSwarm)
+                .into()
+        };
+
+        let header_row = row![
+            container(Icon::Trash.view(16.0, danger))
+                .width(Length::Fixed(32.0))
+                .height(Length::Fixed(32.0))
+                .center(Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(danger_soft)),
+                    border: Border {
+                        radius: 10.0.into(),
+                        ..Border::default()
+                    },
+                    ..container::Style::default()
+                }),
+            text("Удалить сессию улья?")
+                .size(17)
+                .font(font_semibold())
+                .color(text_strong),
+            space::horizontal(),
+            button(container(Icon::Close.view(15.0, text_secondary)).center(Fill))
+                .on_press_maybe((!deleting).then_some(Message::CancelDeleteSwarm))
+                .padding(0)
+                .width(Length::Fixed(28.0))
+                .height(Length::Fixed(28.0))
+                .style(move |_, status| ghost_btn_style(status, bg_hover, text_primary, 14.0)),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+
+        let description = text(format!(
+            "Сессия «{swarm_id}», её доска сообщений и состав агентов будут безвозвратно удалены с диска."
+        ))
+        .size(13.0)
+        .color(text_secondary);
+
+        let checkbox_box = container(if include_chats {
+            Element::from(Icon::Check.view(12.0, Color::WHITE))
+        } else {
+            space::horizontal().into()
+        })
+        .width(Length::Fixed(18.0))
+        .height(Length::Fixed(18.0))
+        .center(Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(if include_chats {
+                danger
+            } else {
+                Color::TRANSPARENT
+            })),
+            border: Border {
+                radius: 5.0.into(),
+                width: 1.5,
+                color: if include_chats { danger } else { text_muted },
+            },
+            ..container::Style::default()
+        });
+
+        let checkbox_label = if chat_count > 0 {
+            format!("Также удалить чаты, принадлежащие этой сессии улья ({chat_count})")
+        } else {
+            "Также удалить чаты, принадлежащие этой сессии улья".to_string()
+        };
+
+        let mut checkbox_text_col = column![
+            text(checkbox_label)
+                .size(13.0)
+                .font(font_medium())
+                .color(text_primary),
+        ]
+        .spacing(3);
+        if include_chats {
+            checkbox_text_col = checkbox_text_col.push(
+                text("Все чаты агентов этой сессии будут удалены во всех локальных профилях.")
+                    .size(11.5)
+                    .color(danger),
+            );
+        }
+
+        let checkbox_row = button(
+            row![checkbox_box, checkbox_text_col]
+                .spacing(10)
+                .align_y(Alignment::Center)
+                .width(Fill),
+        )
+        .on_press_maybe((!deleting).then_some(Message::ToggleDeleteSwarmChats))
+        .padding([10, 12])
+        .width(Fill)
+        .style(move |_, status| {
+            let bg = match status {
+                button::Status::Hovered | button::Status::Pressed => bg_hover,
+                _ => bg_chip,
+            };
+            button::Style {
+                background: Some(Background::Color(bg)),
+                text_color: text_primary,
+                border: Border {
+                    radius: 12.0.into(),
+                    width: 1.0,
+                    color: if include_chats {
+                        Color::from_rgba(danger.r, danger.g, danger.b, 0.55)
+                    } else {
+                        border_subtle
+                    },
+                },
+                ..button::Style::default()
+            }
+        });
+
+        let mut body_col = column![description, checkbox_row].spacing(12).width(Fill);
+        if let Some(err) = self.swarm.error.as_deref() {
+            body_col = body_col.push(
+                container(text(err).size(12.0).color(danger))
+                    .padding([8, 10])
+                    .width(Fill)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(danger_soft)),
+                        border: Border {
+                            radius: 8.0.into(),
+                            width: 1.0,
+                            color: Color::from_rgba(danger.r, danger.g, danger.b, 0.35),
+                        },
+                        ..container::Style::default()
+                    }),
+            );
+        }
+
+        let footer_row = row![
+            space::horizontal(),
+            button(
+                text("Отмена")
+                    .size(13.0)
+                    .font(font_medium())
+                    .color(text_primary),
+            )
+            .on_press_maybe((!deleting).then_some(Message::CancelDeleteSwarm))
+            .padding([8, 16])
+            .style(move |_, status| {
+                let bg = match status {
+                    button::Status::Hovered | button::Status::Pressed => bg_hover,
+                    _ => bg_chip,
+                };
+                button::Style {
+                    background: Some(Background::Color(bg)),
+                    text_color: text_primary,
+                    border: Border {
+                        radius: 10.0.into(),
+                        width: 1.0,
+                        color: border_subtle,
+                    },
+                    ..button::Style::default()
+                }
+            }),
+            button(
+                text(if deleting { "Удаление..." } else { "Удалить" })
+                    .size(13.0)
+                    .font(font_semibold())
+                    .color(Color::WHITE),
+            )
+            .on_press_maybe((!deleting).then_some(Message::ConfirmDeleteSwarm))
+            .padding([8, 18])
+            .style(move |_, status| {
+                let bg = match status {
+                    button::Status::Disabled => {
+                        Color::from_rgba(danger.r, danger.g, danger.b, 0.45)
+                    }
+                    button::Status::Hovered => Color::from_rgba(danger.r, danger.g, danger.b, 0.88),
+                    button::Status::Pressed => Color::from_rgba(danger.r, danger.g, danger.b, 0.76),
+                    _ => danger,
+                };
+                button::Style {
+                    background: Some(Background::Color(bg)),
+                    text_color: Color::WHITE,
+                    border: Border {
+                        radius: 10.0.into(),
+                        ..Border::default()
+                    },
+                    ..button::Style::default()
+                }
+            }),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+
+        let card = container(column![header_row, body_col, footer_row].spacing(16))
+            .width(Length::Fixed(460.0))
+            .padding(20)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(bg_popover)),
+                border: Border {
+                    radius: 18.0.into(),
+                    width: 1.0,
+                    color: border_subtle,
+                },
+                shadow: Shadow {
+                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.30),
+                    offset: Vector::new(0.0, 12.0),
+                    blur_radius: 34.0,
+                },
+                ..container::Style::default()
+            });
+
+        stack![backdrop, container(card).center(Fill)]
+            .width(Fill)
+            .height(Fill)
             .into()
     }
 }

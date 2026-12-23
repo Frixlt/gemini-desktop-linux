@@ -859,6 +859,29 @@ func (s *Store) ActiveSlotsByProfile() map[string]int {
 	return counts
 }
 
+// Delete removes a swarm directory (plan, roster, board) from disk and returns its former members
+// so callers can optionally delete associated agent conversations.
+func (s *Store) Delete(swarmID string) ([]Member, error) {
+	dir, err := s.swarmDir(swarmID)
+	if err != nil {
+		return nil, err
+	}
+	cleanRoot := filepath.Clean(s.rootDir)
+	cleanDir := filepath.Clean(dir)
+	if cleanDir == cleanRoot || !strings.HasPrefix(cleanDir, cleanRoot+string(os.PathSeparator)) {
+		return nil, fmt.Errorf("invalid swarm directory: %q", swarmID)
+	}
+	rf := readRosterUnlocked(dir)
+	members := make([]Member, 0, len(rf.Members))
+	for _, m := range rf.Members {
+		members = append(members, m)
+	}
+	if err := os.RemoveAll(cleanDir); err != nil {
+		return nil, fmt.Errorf("remove swarm %q: %w", swarmID, err)
+	}
+	return members, nil
+}
+
 // CheckProfileCapacity enforces the hard 15-agent-per-profile cap (reserving 1 slot for the coordinator when local).
 func (s *Store) CheckProfileCapacity(profile string, reserveCoordinator bool) (active int, limit int, err error) {
 	prof := normalizeProfileName(profile)

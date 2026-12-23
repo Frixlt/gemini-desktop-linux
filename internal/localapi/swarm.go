@@ -17,6 +17,7 @@ func (s *Server) registerSwarmRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/swarms/{id}", s.handleGetSwarmSnapshot)
 	mux.HandleFunc("POST /v1/swarms/{id}/post", s.handlePostSwarmMessage)
 	mux.HandleFunc("POST /v1/swarms/{id}/stop", s.handleStopSwarm)
+	mux.HandleFunc("POST /v1/swarms/{id}/delete", s.handleDeleteSwarm)
 }
 
 func (s *Server) handleListSwarms(w http.ResponseWriter, r *http.Request) {
@@ -153,4 +154,76 @@ func (s *Server) handleStopSwarm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "stopped": true})
+}
+
+func (s *Server) handleDeleteSwarm(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeError(w, http.StatusBadRequest, errors.New("swarm id is required"))
+		return
+	}
+	var req struct {
+		DeleteChats bool `json:"delete_chats"`
+	}
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req)
+
+	store := swarm.NewStore("")
+	members, err := store.Delete(id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+
+	deletedChats := 0
+	failedChats := 0
+	if req.DeleteChats {
+		localProf := strings.TrimSpace(config.ActiveProfile())
+		if localProf == "" {
+			localProf = "default"
+		}
+		seen := make(map[string]struct{}, len(members))
+		for _, m := range members {
+			cid := strings.TrimSpace(m.ConversationID)
+			if cid == "" {
+				continue
+			}
+			prof := strings.TrimSpace(m.Profile)
+			if prof == "" {
+				prof = "default"
+			}
+			key := prof + ":" + cid
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+
+			var delErr error
+			if prof == localProf {
+				if s.robinCli != nil {
+					delErr = s.robinCli.DeleteConversation(r.Context(), cid)
+				} else {
+					delErr = errors.New("local robin client unavailable")
+				}
+			} else {
+				sock, serr := config.SocketPathForProfile(prof)
+				if serr != nil || sock == "" {
+					delErr = fmt.Errorf("socket for profile %s unavailable", prof)
+				} else {
+					delErr = swarm.RemoteDeleteConversation(r.Context(), sock, cid)
+				}
+			}
+			if delErr != nil {
+				failedChats++
+			} else {
+				deletedChats++
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":            true,
+		"swarm_id":      id,
+		"deleted_chats": deletedChats,
+		"failed_chats":  failedChats,
+	})
 }

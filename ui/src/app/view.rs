@@ -178,6 +178,8 @@ impl App {
 
         if self.tos_modal_open {
             root_stack = root_stack.push(self.view_tos_modal());
+        } else if self.swarm.delete_confirm_swarm_id.is_some() {
+            root_stack = root_stack.push(self.view_swarm_delete_modal());
         } else if let Some(img_prev) = &self.image_preview {
             root_stack = root_stack.push(self.view_image_preview_modal(img_prev));
         } else if let Some(debug_idx) = self.debug_info_msg_idx {

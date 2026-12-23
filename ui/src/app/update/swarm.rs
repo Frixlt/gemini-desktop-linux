@@ -345,6 +345,118 @@ impl App {
                 }
                 Ok(Task::none())
             }
+            Message::OpenDeleteSwarmConfirm(sid) => {
+                let mut unique_chats = std::collections::HashSet::new();
+                if let Some(snap) = self.swarm.snapshot.as_ref().filter(|s| s.swarm_id == sid) {
+                    for m in &snap.members {
+                        let cid = m.conversation_id.trim();
+                        if !cid.is_empty() {
+                            let prof = if m.profile.trim().is_empty() {
+                                "default"
+                            } else {
+                                m.profile.trim()
+                            };
+                            unique_chats.insert((prof.to_string(), cid.to_string()));
+                        }
+                    }
+                }
+                self.swarm.delete_confirm_swarm_id = Some(sid);
+                self.swarm.delete_confirm_chat_count = unique_chats.len();
+                self.swarm.delete_confirm_include_chats = false;
+                self.swarm.deleting_swarm = false;
+                self.swarm.error = None;
+                Ok(Task::none())
+            }
+            Message::CancelDeleteSwarm => {
+                if !self.swarm.deleting_swarm {
+                    self.swarm.delete_confirm_swarm_id = None;
+                    self.swarm.delete_confirm_include_chats = false;
+                    self.swarm.delete_confirm_chat_count = 0;
+                }
+                Ok(Task::none())
+            }
+            Message::ToggleDeleteSwarmChats => {
+                if !self.swarm.deleting_swarm {
+                    self.swarm.delete_confirm_include_chats =
+                        !self.swarm.delete_confirm_include_chats;
+                }
+                Ok(Task::none())
+            }
+            Message::ConfirmDeleteSwarm => {
+                if self.swarm.deleting_swarm {
+                    return Ok(Task::none());
+                }
+                let Some(sid) = self.swarm.delete_confirm_swarm_id.clone() else {
+                    return Ok(Task::none());
+                };
+                let delete_chats = self.swarm.delete_confirm_include_chats;
+                self.swarm.deleting_swarm = true;
+                self.swarm.error = None;
+                Ok(Task::perform(
+                    ipc_swarm::delete_swarm(sid, delete_chats),
+                    Message::SwarmDeleteFinished,
+                ))
+            }
+            Message::SwarmDeleteFinished(res) => {
+                self.swarm.deleting_swarm = false;
+                match res {
+                    Ok(resp) => {
+                        self.swarm.delete_confirm_swarm_id = None;
+                        self.swarm.delete_confirm_include_chats = false;
+                        self.swarm.delete_confirm_chat_count = 0;
+                        self.swarm.error = None;
+                        if self.swarm.selected_swarm_id.as_deref() == Some(resp.swarm_id.as_str()) {
+                            self.swarm.selected_swarm_id = None;
+                            self.swarm.snapshot = None;
+                        }
+                        self.swarm.known_swarms.remove(&resp.swarm_id);
+                        self.swarm.known_msg_seqs.remove(&resp.swarm_id);
+                        self.swarm.msg_flight_starts.remove(&resp.swarm_id);
+                        self.swarm.prev_member_states.remove(&resp.swarm_id);
+                        self.swarm.wake_bursts.remove(&resp.swarm_id);
+                        self.swarm
+                            .parsed_board_md
+                            .retain(|(sid, _), _| sid != &resp.swarm_id);
+
+                        let toast_msg = if resp.deleted_chats > 0 && resp.failed_chats > 0 {
+                            format!(
+                                "Сессия «{}» удалена (чатов удалено: {}, ошибок: {})",
+                                resp.swarm_id, resp.deleted_chats, resp.failed_chats
+                            )
+                        } else if resp.deleted_chats > 0 {
+                            format!(
+                                "Сессия «{}» удалена вместе с чатами ({})",
+                                resp.swarm_id, resp.deleted_chats
+                            )
+                        } else if resp.failed_chats > 0 {
+                            format!(
+                                "Сессия «{}» удалена (не удалось удалить чатов: {})",
+                                resp.swarm_id, resp.failed_chats
+                            )
+                        } else {
+                            format!("Сессия «{}» удалена", resp.swarm_id)
+                        };
+                        self.show_toast(&toast_msg);
+
+                        let mut tasks = vec![Task::perform(
+                            ipc_swarm::list_swarms(),
+                            Message::SwarmsListLoaded,
+                        )];
+                        if resp.deleted_chats > 0 {
+                            tasks.push(Task::perform(
+                                crate::ipc::list_conversations(60),
+                                Message::ConversationsLoaded,
+                            ));
+                        }
+                        return Ok(Task::batch(tasks));
+                    }
+                    Err(e) => {
+                        self.swarm.error = Some(e.clone());
+                        self.show_toast(format!("Ошибка удаления сессии: {e}"));
+                    }
+                }
+                Ok(Task::none())
+            }
             other => Err(other),
         }
     }

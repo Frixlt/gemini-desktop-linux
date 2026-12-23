@@ -286,6 +286,23 @@ pub async fn post_swarm_message(
     }
 }
 
+#[derive(Debug, Serialize)]
+struct SwarmDeleteRequest {
+    delete_chats: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+pub struct SwarmDeleteResponse {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub swarm_id: String,
+    #[serde(default)]
+    pub deleted_chats: usize,
+    #[serde(default)]
+    pub failed_chats: usize,
+}
+
 pub async fn stop_swarm(swarm_id: String, reason: String) -> Result<String, String> {
     let path = format!("/v1/swarms/{}/stop", url_encode_query(&swarm_id));
     let payload = SwarmStopRequest { reason };
@@ -295,6 +312,22 @@ pub async fn stop_swarm(swarm_id: String, reason: String) -> Result<String, Stri
         Ok(swarm_id)
     } else {
         Err("Failed to stop swarm".to_string())
+    }
+}
+
+pub async fn delete_swarm(
+    swarm_id: String,
+    delete_chats: bool,
+) -> Result<SwarmDeleteResponse, String> {
+    let path = format!("/v1/swarms/{}/delete", url_encode_query(&swarm_id));
+    let payload = SwarmDeleteRequest { delete_chats };
+    let body =
+        serde_json::to_vec(&payload).map_err(|e| format!("Serialize swarm delete failed: {e}"))?;
+    let resp: SwarmDeleteResponse = request_json("POST", &path, Some(&body)).await?;
+    if resp.ok {
+        Ok(resp)
+    } else {
+        Err("Failed to delete swarm".to_string())
     }
 }
 

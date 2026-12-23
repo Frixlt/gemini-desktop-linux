@@ -322,3 +322,26 @@ func remoteStreamChatOnce(ctx context.Context, sockPath string, req RemoteChatRe
 	}
 	return &result, nil, nil
 }
+
+// RemoteDeleteConversation deletes a conversation on another local profile's daemon over its Unix socket.
+func RemoteDeleteConversation(ctx context.Context, sockPath, convID string) error {
+	cid := strings.TrimSpace(convID)
+	if cid == "" {
+		return nil
+	}
+	client := sharedUnixHTTPClient(sockPath)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, "http://unix/v1/conversations/"+cid, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("cross-profile delete dial failed (%s): %w", sockPath, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return fmt.Errorf("cross-profile delete HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	return nil
+}

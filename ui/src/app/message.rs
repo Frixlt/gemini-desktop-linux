@@ -457,6 +457,11 @@ pub(crate) enum Message {
     SwarmSnapshotLoaded(Result<Box<crate::ipc_swarm::SwarmSnapshot>, String>),
     SwarmPostFinished(Result<String, String>),
     SwarmStopFinished(Result<String, String>),
+    OpenDeleteSwarmConfirm(String),
+    CancelDeleteSwarm,
+    ToggleDeleteSwarmChats,
+    ConfirmDeleteSwarm,
+    SwarmDeleteFinished(Result<crate::ipc_swarm::SwarmDeleteResponse, String>),
     DismissError,
 }
 
