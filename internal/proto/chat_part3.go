@@ -267,20 +267,12 @@ func decodeModelResponse(data []byte) decodedModelResponse {
 	if hasActionCardPlaceholder {
 		stripped := strings.TrimSpace(actionCardPlaceholderRe.ReplaceAllString(out.Text, ""))
 		out.Text = stripped
-		if out.ConfirmationRequest == nil {
-			if hasDispatchErrorCard {
-				out.ConfirmationRequest = &ToolConfirmation{
-					Title:       "Device connection error",
-					Description: "Could not reach the target PC for this action. Make sure the local daemon is online and connected, then try again.",
-					ApproveText: "Retry",
-					DenyText:    "Dismiss",
-				}
-			} else {
-				out.ConfirmationRequest = &ToolConfirmation{
-					Title:       "Action confirmation",
-					ApproveText: "Allow",
-					DenyText:    "Skip",
-				}
+		if out.ConfirmationRequest == nil && hasDispatchErrorCard {
+			out.ConfirmationRequest = &ToolConfirmation{
+				Title:       "Device connection error",
+				Description: "Could not reach the target PC for this action. Make sure the local daemon is online and connected, then try again.",
+				ApproveText: "Retry",
+				DenyText:    "Dismiss",
 			}
 		}
 	}

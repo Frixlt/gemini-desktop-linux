@@ -71,7 +71,13 @@ impl App {
                         content = content.push(md_view);
                     }
 
-                    if let Some(conf) = &msg.confirmation_request {
+                    if let Some(conf) = &msg.confirmation_request
+                        && !(conf.description.trim().is_empty()
+                            && conf.command.trim().is_empty()
+                            && (conf.title.trim().is_empty()
+                                || conf.title.eq_ignore_ascii_case("Action confirmation")
+                                || msg.tool_activities.iter().any(|a| a.policy_blocked)))
+                    {
                         let interactive = is_last && !is_streaming_here;
                         let title_str = if conf.title.trim().is_empty() {
                             t(loc, "Action confirmation").to_string()
