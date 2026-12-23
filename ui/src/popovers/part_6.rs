@@ -97,7 +97,7 @@ impl App {
                         } else {
                             Icon::Sparkle.view(13.0, text_secondary)
                         },
-                        text(truncate_single_line(label, 24))
+                        text(truncate_single_line(label, 20))
                             .size(12.5)
                             .font(if is_active { font_medium() } else { font_regular() })
                             .color(if is_active { accent } else { text_primary }),
@@ -130,7 +130,7 @@ impl App {
                 });
 
                 let win_btn = button(
-                    container(Icon::Share.view(13.0, text_secondary)).center(Fill),
+                    container(Icon::Share.view(13.5, text_secondary)).center(Fill),
                 )
                 .on_press_maybe(if self.account_action_busy {
                     None
@@ -138,13 +138,13 @@ impl App {
                     Some(Message::OpenAccountWindow(prof_for_win))
                 })
                 .padding(0)
-                .width(Length::Fixed(28.0))
-                .height(Length::Fixed(28.0))
+                .width(Length::Fixed(32.0))
+                .height(Length::Fixed(32.0))
                 .style(move |_, status| ghost_btn_style(status, bg_hover, text_primary, 8.0));
 
                 list = list.push(
                     row![switch_btn, win_btn]
-                        .spacing(4)
+                        .spacing(6)
                         .align_y(Alignment::Center),
                 );
             }

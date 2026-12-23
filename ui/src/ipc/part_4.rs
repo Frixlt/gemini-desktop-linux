@@ -311,11 +311,17 @@ pub fn spawn_ui_window_for_profile(profile: &str) -> Result<(), String> {
     let exe = resolve_ui_executable();
     let mut cmd = std::process::Command::new(&exe);
     let norm = normalize_profile(profile)?;
-    if norm == active_profile() {
-        cmd.arg("--new-window");
-    }
-    if let Some(p) = norm {
-        cmd.arg("--profile").arg(p);
+    // Always pass --new-window so clicking "Open in new window" unconditionally spawns
+    // a fresh window instead of silently hitting D-Bus single-instance activation.
+    cmd.arg("--new-window");
+    cmd.env_remove("GEMINI_REMOTE_PROFILE");
+    match norm {
+        Some(p) => {
+            cmd.arg("--profile").arg(p);
+        }
+        None => {
+            cmd.arg("--profile").arg("default");
+        }
     }
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
