@@ -228,8 +228,42 @@ pub async fn list_swarms() -> Result<SwarmListResponse, String> {
 }
 
 pub async fn get_swarm_snapshot(swarm_id: String) -> Result<SwarmSnapshot, String> {
-    let path = format!("/v1/swarms/{}?since=0&limit=0", url_encode_query(&swarm_id));
-    request_json("GET", &path, None).await
+    let encoded_id = url_encode_query(&swarm_id);
+    let path = format!("/v1/swarms/{encoded_id}?since=0&limit=0");
+    let mut snap: SwarmSnapshot = request_json("GET", &path, None).await?;
+
+    // Auto-paginate if a running daemon caps each response (e.g. older 200-msg default)
+    // so full long-swarm histories (#1..#head_seq) always load for Hive, Timeline, Replay & MP4.
+    for _ in 0..64 {
+        let Some(last_seq) = snap.messages.last().map(|m| m.seq) else {
+            break;
+        };
+        if last_seq >= snap.head_seq {
+            break;
+        }
+        let next_path = format!("/v1/swarms/{encoded_id}?since={last_seq}&limit=0");
+        let Ok(page) = request_json::<SwarmSnapshot>("GET", &next_path, None).await else {
+            break;
+        };
+        if page.messages.is_empty() {
+            break;
+        }
+        let mut progressed = false;
+        for msg in page.messages {
+            if msg.seq > last_seq {
+                snap.messages.push(msg);
+                progressed = true;
+            }
+        }
+        if page.head_seq > snap.head_seq {
+            snap.head_seq = page.head_seq;
+        }
+        if !progressed {
+            break;
+        }
+    }
+
+    Ok(snap)
 }
 
 pub async fn post_swarm_message(

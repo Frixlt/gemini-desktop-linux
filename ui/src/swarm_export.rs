@@ -760,7 +760,7 @@ fn render_replay_frame_hd(cv: &mut Canvas2D, ctx: &ExportContext<'_>, replay_cur
         if is_awake {
             active_bees_count += 1;
         }
-        let vis_alpha = (0.20 + 0.80 * lc.vitality) * lc.birth_t.clamp(0.0, 1.0);
+        let vis_alpha = (0.40 + 0.60 * lc.vitality) * lc.birth_t.clamp(0.0, 1.0);
 
         if is_outer[i] {
             let mini_r = 10.0 * (0.65 + 0.35 * lc.vitality);
@@ -838,11 +838,9 @@ fn render_replay_frame_hd(cv: &mut Canvas2D, ctx: &ExportContext<'_>, replay_cur
             format!("#{}", m.profile)
         };
         cv.draw_text_centered(nx, ny, &prof_label, 2, pcol, vis_alpha);
-        if lc.vitality > 0.18 {
-            let short_name = truncate_chars(&m.name, 13);
-            let label_y = ny + eff_r + 16.0;
-            cv.draw_text_centered(nx, label_y, &format!("@{short_name}"), 2, TEXT_PRIMARY, vis_alpha);
-        }
+        let short_name = truncate_chars(&m.name, 13);
+        let label_y = ny + eff_r + 16.0;
+        cv.draw_text_centered(nx, label_y, &format!("@{short_name}"), 2, TEXT_PRIMARY, vis_alpha);
 
         // Agent's own bee (foraging when awake, perched sleeping when resting, gone when deeply withered)
         if is_awake {

@@ -94,9 +94,9 @@ pub fn lerp_color(a: Color, b: Color, t: f32) -> Color {
 
 /// Weathered aged-wax tint that inactive cells desaturate toward as they wither.
 pub const WITHERED_WAX: Color = Color {
-    r: 0.42,
-    g: 0.39,
-    b: 0.35,
+    r: 0.56,
+    g: 0.51,
+    b: 0.45,
     a: 1.0,
 };
 
@@ -973,7 +973,7 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
                 m.state == "working"
             };
             let is_failed = m.state == "failed" || m.state == "error";
-            let vis_alpha = (0.22 + 0.78 * lc.vitality) * lc.birth_t.clamp(0.0, 1.0);
+            let vis_alpha = (0.42 + 0.58 * lc.vitality) * lc.birth_t.clamp(0.0, 1.0);
 
             if outer {
                 // Compact mini-hex for outer-ring / withered agents (zero label/Zzz clutter)
@@ -1171,29 +1171,27 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
                 ..canvas::Text::default()
             });
 
-            // Agent @name label (fixed constant font size, fades gracefully with vitality)
-            if lc.vitality > 0.16 {
-                let short_name = truncate_label(&m.name, if self.compact || dense { 9 } else { 13 });
-                let label_pos = if dense {
-                    let vx = pt.x - center.x;
-                    let vy = pt.y - center.y;
-                    let dist = vx.hypot(vy).max(1.0);
-                    let out = eff_r + 11.0;
-                    Point::new(pt.x + (vx / dist) * out, pt.y + (vy / dist) * out)
-                } else {
-                    Point::new(pt.x, pt.y + eff_r + 9.0)
-                };
-                frame.fill_text(canvas::Text {
-                    content: format!("@{short_name}"),
-                    position: label_pos,
-                    color: Color { a: vis_alpha, ..self.text_primary },
-                    size: iced::Pixels(if self.compact || dense { 8.5 } else { 10.0 }),
-                    font: font_medium(),
-                    align_x: Horizontal::Center.into(),
-                    align_y: Vertical::Center,
-                    ..canvas::Text::default()
-                });
-            }
+            // Agent @name label (always visible on inner ring, gently dimmed when withered)
+            let short_name = truncate_label(&m.name, if self.compact || dense { 9 } else { 13 });
+            let label_pos = if dense {
+                let vx = pt.x - center.x;
+                let vy = pt.y - center.y;
+                let dist = vx.hypot(vy).max(1.0);
+                let out = eff_r + 11.0;
+                Point::new(pt.x + (vx / dist) * out, pt.y + (vy / dist) * out)
+            } else {
+                Point::new(pt.x, pt.y + eff_r + 9.0)
+            };
+            frame.fill_text(canvas::Text {
+                content: format!("@{short_name}"),
+                position: label_pos,
+                color: Color { a: vis_alpha, ..self.text_primary },
+                size: iced::Pixels(if self.compact || dense { 8.5 } else { 10.0 }),
+                font: font_medium(),
+                align_x: Horizontal::Center.into(),
+                align_y: Vertical::Center,
+                ..canvas::Text::default()
+            });
 
             // Agent's own bee: awake & foraging if working, perched sleeping if resting,
             // and gone once the cell has deeply withered (`vitality < 0.35`)
