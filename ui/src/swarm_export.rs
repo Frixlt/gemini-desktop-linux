@@ -7,9 +7,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::ipc_swarm::SwarmSnapshot;
 use crate::swarm_viz::{
-    MemberLifecycle, SwarmEdge, WITHERED_WAX, compute_member_lifecycles, ease_in_out_cubic,
-    ease_out_back, extract_edges, find_coordinator_idx, lerp_color, profile_color,
-    replay_duration_secs,
+    MemberLifecycle, SwarmEdge, WITHERED_WAX, compute_member_lifecycles, coordinator_rank,
+    ease_in_out_cubic, ease_out_back, extract_edges, find_coordinator_idx, lerp_color,
+    profile_color, replay_duration_secs,
 };
 
 pub const EXPORT_W: usize = 1920;
@@ -380,34 +380,49 @@ fn draw_bee_raster(
     let (hx, hy) = rot(6.5 * scale, 0.0);
     cv.fill_circle(hx, hy, 2.8 * scale, dark, alpha);
 
-    // Boss Coordinator design: Officer's Peaked Cap («фуражка») + lit Cigar («сига») with smoke!
+    // Boss Coordinator design: crisp high-contrast Officer's Peaked Cap («фуражка») + lit Cigar («сига»)
     if is_queen {
-        // Cap crown + gold hatband + visor
-        let (c0x, c0y) = rot(2.2 * scale, -4.8 * scale);
-        let (c1x, c1y) = rot(8.5 * scale, -5.2 * scale);
-        cv.draw_line(c0x, c0y, c1x, c1y, 4.4 * scale, [35, 49, 66], alpha);
-        let (b0x, b0y) = rot(2.5 * scale, -2.8 * scale);
-        let (b1x, b1y) = rot(8.4 * scale, -3.0 * scale);
-        cv.draw_line(b0x, b0y, b1x, b1y, 1.6 * scale, [245, 184, 46], alpha);
-        let (v0x, v0y) = rot(6.8 * scale, -2.2 * scale);
-        let (v1x, v1y) = rot(11.6 * scale, -1.2 * scale);
-        cv.draw_line(v0x, v0y, v1x, v1y, 1.8 * scale, [14, 17, 23], alpha);
-        let (starx, stary) = rot(6.2 * scale, -4.6 * scale);
-        cv.fill_circle(starx, stary, 1.3 * scale, [255, 226, 95], alpha);
+        // Bold cap crown with crisp steel-blue highlight top edge
+        let (r0x, r0y) = rot(1.2 * scale, -7.8 * scale);
+        let (r1x, r1y) = rot(9.6 * scale, -8.3 * scale);
+        cv.draw_line(r0x, r0y, r1x, r1y, 1.6 * scale, [136, 180, 230], 0.92 * alpha);
+        let (c0x, c0y) = rot(1.6 * scale, -5.6 * scale);
+        let (c1x, c1y) = rot(9.4 * scale, -6.1 * scale);
+        cv.draw_line(c0x, c0y, c1x, c1y, 5.4 * scale, [30, 53, 87], alpha);
+        // Thick bright gold hatband + cockade emblem
+        let (b0x, b0y) = rot(1.9 * scale, -3.1 * scale);
+        let (b1x, b1y) = rot(9.2 * scale, -3.3 * scale);
+        cv.draw_line(b0x, b0y, b1x, b1y, 2.2 * scale, [255, 207, 64], alpha);
+        let (starx, stary) = rot(6.5 * scale, -5.5 * scale);
+        cv.fill_circle(starx, stary, 1.8 * scale, [255, 238, 122], alpha);
+        cv.fill_circle(starx, stary, 0.7 * scale, [184, 93, 16], alpha);
+        // Glossy black visor with subtle top sheen
+        let (v0x, v0y) = rot(7.0 * scale, -2.5 * scale);
+        let (v1x, v1y) = rot(13.2 * scale, -1.2 * scale);
+        cv.draw_line(v0x, v0y, v1x, v1y, 2.4 * scale, [11, 14, 21], alpha);
+        cv.draw_line(v0x, v0y - 0.8 * scale, v1x, v1y - 0.8 * scale, 0.8 * scale, [200, 222, 248], 0.55 * alpha);
 
-        // Lit cigar («сига») + glowing ember + rising smoke puffs
-        let (s0x, s0y) = rot(7.4 * scale, 1.4 * scale);
-        let (s1x, s1y) = rot(13.2 * scale, 2.8 * scale);
-        cv.draw_line(s0x, s0y, s1x, s1y, 2.2 * scale, [130, 78, 36], alpha);
-        cv.fill_circle(s1x, s1y, 1.4 * scale, [156, 163, 175], alpha);
-        let pulse = 0.5 + 0.5 * (anim_t * 5.2).sin();
-        cv.fill_circle(s1x + 0.8 * scale, s1y, (1.4 + 0.4 * pulse) * scale, [255, 90, 31], alpha);
-        cv.fill_circle(s1x + 0.8 * scale, s1y, 3.0 * scale, [255, 140, 36], 0.28 * alpha);
+        // Bold lit cigar («сига») with dark outline, ash, fiery ember & rising smoke
+        let (s0x, s0y) = rot(7.2 * scale, 1.5 * scale);
+        let (s1x, s1y) = rot(14.5 * scale, 3.3 * scale);
+        cv.draw_line(s0x, s0y, s1x, s1y, 3.6 * scale, [28, 16, 7], alpha);
+        cv.draw_line(s0x, s0y, s1x, s1y, 2.6 * scale, [168, 100, 44], alpha);
+        cv.fill_circle(s1x, s1y, 1.75 * scale, [203, 213, 225], alpha);
+        let pulse = 0.5 + 0.5 * (anim_t * if sleeping { 2.2 } else { 5.4 }).sin();
+        cv.fill_circle(s1x + 0.9 * scale, s1y, (1.7 + 0.45 * pulse) * scale, [255, 77, 26], alpha);
+        cv.fill_circle(s1x + 0.9 * scale, s1y, 3.8 * scale, [255, 146, 36], (if sleeping { 0.22 } else { 0.36 }) * alpha);
+        let smoke_spd = if sleeping { 0.38 } else { 0.68 };
         for puff in 0..3 {
-            let pt = (anim_t * 0.65 + puff as f32 * 0.33) % 1.0;
-            let px = s1x + (1.8 + pt * 5.0 + (pt * 6.0 + puff as f32).sin() * 2.0) * scale;
-            let py = s1y - (3.0 + pt * 12.0) * scale;
-            cv.fill_circle(px, py, (1.5 + pt * 2.6) * scale, [216, 226, 239], (1.0 - pt) * 0.42 * alpha);
+            let pt = (anim_t * smoke_spd + puff as f32 * 0.33) % 1.0;
+            let px = s1x + (2.0 + pt * 5.8 + (pt * 6.0 + puff as f32).sin() * 2.2) * scale;
+            let py = s1y - (3.4 + pt * 14.0) * scale;
+            cv.fill_circle(
+                px,
+                py,
+                (1.8 + pt * 3.1) * scale,
+                [226, 236, 248],
+                (1.0 - pt) * (if sleeping { 0.40 } else { 0.60 }) * alpha,
+            );
         }
     }
 
@@ -591,12 +606,12 @@ fn render_replay_frame_hd(cv: &mut Canvas2D, ctx: &ExportContext<'_>, replay_cur
         }
     }
     if inner_orig.len() > 16 {
-        // Keep the 16 most vibrant/recent on the inner ring, preserving chronological order
+        // Keep Leads + most vibrant/recent on the inner ring closest to HIVE
         let mut by_vit = inner_orig.clone();
         by_vit.sort_by(|&a, &b| {
-            lifecycles[b]
-                .vitality
-                .total_cmp(&lifecycles[a].vitality)
+            coordinator_rank(&snap.members[b])
+                .cmp(&coordinator_rank(&snap.members[a]))
+                .then_with(|| lifecycles[b].vitality.total_cmp(&lifecycles[a].vitality))
                 .then_with(|| lifecycles[b].last_seen_seq.cmp(&lifecycles[a].last_seen_seq))
         });
         let keep: HashSet<usize> = by_vit.into_iter().take(16).collect();
@@ -899,6 +914,7 @@ fn render_replay_frame_hd(cv: &mut Canvas2D, ctx: &ExportContext<'_>, replay_cur
     }
 
     // 5. One-shot Carrier Bees (cubic ease-in-out + 5-droplet golden pollen wake)
+    let had_flights = !active_flights.is_empty();
     for (idx, vis_from, vis_to, ecol, raw_t) in active_flights {
         let p0 = vis_from.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
         let p2 = vis_to.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
@@ -926,12 +942,23 @@ fn render_replay_frame_hd(cv: &mut Canvas2D, ctx: &ExportContext<'_>, replay_cur
         draw_bee_raster(cv, bx, by, ty.atan2(tx), phase + idx as f32 * 1.3, 1.45, false, false, 1.0);
     }
 
-    // 6. Queen Bee hovering in a smooth lemniscate (figure-8) over the Central HIVE
-    let qt = phase * 1.1;
-    let qx = center.0 + qt.sin() * 11.0;
-    let qy = center.1 - 18.0 + (qt * 2.0).sin() * 4.5;
-    let q_heading = ((qt * 2.0).cos() * 9.0).atan2(qt.cos() * 11.0) * 0.25;
-    draw_bee_raster(cv, qx, qy, q_heading, phase, 1.55, false, true, 1.0);
+    // 6. Boss Bee in Central HIVE: active lemniscate patrol or curled sleeping with Zzz
+    let boss_sleeping = !had_flights && active_bees_count == 0;
+    if boss_sleeping {
+        let breathe = (phase * 1.45).sin() * 2.2;
+        draw_bee_raster(cv, center.0 - 2.0, center.1 - 14.0 + breathe, -0.14, phase * 0.7, 1.88, true, true, 1.0);
+    } else {
+        let qt = phase * 1.1;
+        let qx = center.0 + qt.sin() * 11.0;
+        let qy = center.1 - 16.0 + (qt * 2.0).sin() * 4.2;
+        let q_heading = ((qt * 2.0).cos() * 8.4).atan2(qt.cos() * 11.0) * 0.22;
+        draw_bee_raster(cv, qx, qy, q_heading, phase, 1.88, false, true, 1.0);
+    }
+    if let Some(ci) = coord_idx {
+        let short: String = snap.members[ci].name.chars().take(14).collect();
+        let bname = format!("@{short}");
+        cv.draw_text_centered(center.0, center.1 + hub_r + 16.0, &bname, 1, HONEY, 0.92);
+    }
 
     // 7. Top HUD Dynamic Counters (center of header bar)
     let cur_seq = (replay_cursor.ceil() as usize).min(max_seq as usize);

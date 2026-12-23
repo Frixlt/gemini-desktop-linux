@@ -16,7 +16,7 @@ use crate::ipc_swarm::{
 use crate::markdown_view::{self, CopyTarget, ParsedMarkdown, RenderContext};
 use crate::swarm_viz::{
     RosterBeeCanvas, SwarmHiveCanvas, SwarmTimelineCanvas, build_demo_snapshot,
-    compute_member_lifecycles, is_coordinator_member, profile_color, state_color,
+    compute_member_lifecycles, find_coordinator_idx, is_lead_member, profile_color, state_color,
 };
 use crate::theme::{font_medium, font_semibold};
 use crate::{App, Message, ghost_btn_style};
@@ -1383,28 +1383,31 @@ impl App {
             }
         }
 
-        // Roster sorted by live activity: working bees on top, sleeping bees in the middle,
-        // and withered/dormant bees dropped cleanly to the bottom!
+        // Roster sorted by command hierarchy & live activity:
+        // 0: Primary Boss/Coordinator (pinned at top), 1: Sub-Leads, 2: Working, 3: Sleeping, 4: Withered
         let lifecycles = compute_member_lifecycles(snap, None);
+        let boss_idx = find_coordinator_idx(snap);
         let mut sorted_indices: Vec<usize> = (0..snap.members.len()).collect();
         sorted_indices.sort_by(|&a, &b| {
             let ma = &snap.members[a];
             let mb = &snap.members[b];
             let la = lifecycles[a];
             let lb = lifecycles[b];
-            let tier = |m: &SwarmMember, vit: f32| -> u8 {
-                if is_coordinator_member(m) {
+            let tier = |idx: usize, m: &SwarmMember, vit: f32| -> u8 {
+                if Some(idx) == boss_idx {
                     0
-                } else if m.state == "working" {
+                } else if m.state == "failed" || m.state == "error" || (m.state != "working" && vit < 0.35) {
+                    4
+                } else if is_lead_member(m) {
                     1
-                } else if m.state == "failed" || m.state == "error" || vit < 0.35 {
-                    3
-                } else {
+                } else if m.state == "working" {
                     2
+                } else {
+                    3
                 }
             };
-            tier(ma, la.vitality)
-                .cmp(&tier(mb, lb.vitality))
+            tier(a, ma, la.vitality)
+                .cmp(&tier(b, mb, lb.vitality))
                 .then_with(|| lb.vitality.total_cmp(&la.vitality))
                 .then_with(|| lb.last_seen_seq.cmp(&la.last_seen_seq))
                 .then_with(|| mb.wake_count.cmp(&ma.wake_count))
@@ -1420,10 +1423,17 @@ impl App {
         if snap.members.is_empty() {
             content = content.push(text("No agents joined yet.").size(11.5).color(text_muted));
         } else {
+            // If this swarm has no explicit coordinator/lead member, show the external HIVE orchestrator Boss card on top
+            if boss_idx.is_none() {
+                let any_working = snap.members.iter().any(|m| m.state == "working");
+                content = content.push(self.view_virtual_hive_boss_row(any_working, snap.head_seq));
+            }
             for (rank, idx) in sorted_indices.into_iter().enumerate() {
                 let member = &snap.members[idx];
                 let vit = lifecycles[idx].vitality;
-                content = content.push(self.view_swarm_member_row(member, vit, rank as f32));
+                let is_boss = Some(idx) == boss_idx;
+                let is_lead = !is_boss && is_lead_member(member);
+                content = content.push(self.view_swarm_member_row(member, vit, rank as f32, is_boss, is_lead));
             }
         }
 
@@ -1520,11 +1530,61 @@ impl App {
             .into()
     }
 
+    fn view_virtual_hive_boss_row<'a>(&'a self, is_working: bool, head_seq: usize) -> Element<'a, Message> {
+        let pal = &self.palette;
+        let bg_composer = pal.bg_composer;
+        let text_secondary = pal.text_secondary;
+        let text_muted = pal.text_muted;
+        let success = pal.success;
+        let danger = pal.danger;
+        let honey = Color::from_rgb8(0xF5, 0xB8, 0x2E);
+
+        let bee_badge = canvas(RosterBeeCanvas {
+            phase: self.swarm.anim_phase,
+            is_boss: true,
+            is_working,
+            is_failed: false,
+            vitality: 1.0,
+            profile_col: honey,
+            success,
+            danger,
+            text_muted,
+            seed: 0.0,
+        })
+        .width(Length::Fixed(42.0))
+        .height(Length::Fixed(28.0));
+
+        let state_str = if is_working { "начальник · работает" } else { "начальник · спит" };
+        let details = column![
+            text("@HIVE").size(12.0).font(font_semibold()).color(honey),
+            text("Внешний оркестратор роя").size(10.8).color(text_secondary),
+            text(format!("{state_str} · #{head_seq}")).size(10.2).color(if is_working { success } else { honey }),
+        ]
+        .spacing(2)
+        .width(Fill);
+
+        container(row![bee_badge, details].spacing(8).align_y(Alignment::Center).width(Fill))
+            .padding([8, 10])
+            .width(Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(bg_composer)),
+                border: Border {
+                    radius: 9.0.into(),
+                    width: 1.2,
+                    color: Color { a: if is_working { 0.65 } else { 0.35 }, ..honey },
+                },
+                ..container::Style::default()
+            })
+            .into()
+    }
+
     fn view_swarm_member_row<'a>(
         &'a self,
         member: &'a SwarmMember,
         vitality: f32,
         seed: f32,
+        is_boss: bool,
+        is_lead: bool,
     ) -> Element<'a, Message> {
         let pal = &self.palette;
         let bg_composer = pal.bg_composer;
@@ -1537,14 +1597,11 @@ impl App {
         let success = pal.success;
         let danger = pal.danger;
 
-        let is_boss = is_coordinator_member(member);
         let is_working = member.state == "working";
         let is_failed = member.state == "failed" || member.state == "error";
         let is_withered = !is_boss && !is_working && (vitality < 0.35 || is_failed);
         let pcol = profile_color(&member.profile);
-        let state_label = if is_boss {
-            "начальник"
-        } else if is_working {
+        let base_state = if is_working {
             "работает"
         } else if is_failed {
             "ошибка"
@@ -1552,6 +1609,13 @@ impl App {
             "увяла"
         } else {
             "спит"
+        };
+        let state_label = if is_boss {
+            format!("начальник · {base_state}")
+        } else if is_lead {
+            format!("лид · {base_state}")
+        } else {
+            base_state.to_string()
         };
 
         let meta = format!(
