@@ -15,12 +15,14 @@ use crate::ipc_swarm::{
 };
 use crate::markdown_view::{self, CopyTarget, ParsedMarkdown, RenderContext};
 use crate::swarm_viz::{
-    SwarmHiveCanvas, SwarmTimelineCanvas, build_demo_snapshot, profile_color, state_color,
+    RosterBeeCanvas, SwarmHiveCanvas, SwarmTimelineCanvas, build_demo_snapshot,
+    compute_member_lifecycles, profile_color, state_color,
 };
 use crate::theme::{font_medium, font_semibold};
 use crate::{App, Message, ghost_btn_style};
 
 pub const SWARM_PANEL_WIDTH: f32 = 420.0;
+pub const SWARM_BOARD_SCROLL_ID: &str = "swarm_board_scroll";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SwarmTab {
@@ -56,6 +58,7 @@ pub struct SwarmPanelState {
     pub selected_swarm_id: Option<String>,
     pub snapshot: Option<SwarmSnapshot>,
     pub channel_filter: Option<String>,
+    pub board_scroll_paused: bool,
     pub post_draft: String,
 }
 
@@ -1380,7 +1383,32 @@ impl App {
             }
         }
 
-        // Roster
+        // Roster sorted by live activity: working bees on top, sleeping bees in the middle,
+        // and withered/dormant bees dropped cleanly to the bottom!
+        let lifecycles = compute_member_lifecycles(snap, None);
+        let mut sorted_indices: Vec<usize> = (0..snap.members.len()).collect();
+        sorted_indices.sort_by(|&a, &b| {
+            let ma = &snap.members[a];
+            let mb = &snap.members[b];
+            let la = lifecycles[a];
+            let lb = lifecycles[b];
+            let tier = |m: &SwarmMember, vit: f32| -> u8 {
+                if m.state == "working" {
+                    0
+                } else if m.state == "failed" || m.state == "error" || vit < 0.35 {
+                    2
+                } else {
+                    1
+                }
+            };
+            tier(ma, la.vitality)
+                .cmp(&tier(mb, lb.vitality))
+                .then_with(|| lb.vitality.total_cmp(&la.vitality))
+                .then_with(|| lb.last_seen_seq.cmp(&la.last_seen_seq))
+                .then_with(|| mb.wake_count.cmp(&ma.wake_count))
+                .then_with(|| ma.name.cmp(&mb.name))
+        });
+
         content = content.push(
             text(format!("Roster ({})", snap.members.len()))
                 .size(11.5)
@@ -1390,8 +1418,10 @@ impl App {
         if snap.members.is_empty() {
             content = content.push(text("No agents joined yet.").size(11.5).color(text_muted));
         } else {
-            for member in &snap.members {
-                content = content.push(self.view_swarm_member_row(member));
+            for (rank, idx) in sorted_indices.into_iter().enumerate() {
+                let member = &snap.members[idx];
+                let vit = lifecycles[idx].vitality;
+                content = content.push(self.view_swarm_member_row(member, vit, rank as f32));
             }
         }
 
@@ -1488,7 +1518,12 @@ impl App {
             .into()
     }
 
-    fn view_swarm_member_row<'a>(&'a self, member: &'a SwarmMember) -> Element<'a, Message> {
+    fn view_swarm_member_row<'a>(
+        &'a self,
+        member: &'a SwarmMember,
+        vitality: f32,
+        seed: f32,
+    ) -> Element<'a, Message> {
         let pal = &self.palette;
         let bg_composer = pal.bg_composer;
         let bg_hover = pal.bg_hover;
@@ -1500,12 +1535,22 @@ impl App {
         let success = pal.success;
         let danger = pal.danger;
 
-        let dot_color = state_color(&member.state, accent, success, danger, text_muted);
+        let is_working = member.state == "working";
+        let is_failed = member.state == "failed" || member.state == "error";
+        let is_withered = !is_working && (vitality < 0.35 || is_failed);
         let pcol = profile_color(&member.profile);
+        let state_label = if is_working {
+            "работает"
+        } else if is_failed {
+            "ошибка"
+        } else if is_withered {
+            "увяла"
+        } else {
+            "спит"
+        };
 
         let meta = format!(
-            "{} · [{}] · #{} · wakes:{}",
-            member.state,
+            "{state_label} · [{}] · #{} · wakes:{}",
             if member.profile.is_empty() {
                 "default"
             } else {
@@ -1515,61 +1560,104 @@ impl App {
             member.wake_count
         );
 
-        let left = column![
-            row![
-                container(space::horizontal())
-                    .width(Length::Fixed(7.0))
-                    .height(Length::Fixed(7.0))
-                    .style(move |_| container::Style {
-                        background: Some(Background::Color(dot_color)),
-                        border: Border {
-                            radius: 4.0.into(),
-                            ..Border::default()
-                        },
-                        ..container::Style::default()
-                    }),
-                text(format!("@{}", member.name))
-                    .size(12.0)
-                    .font(font_semibold())
-                    .color(text_primary),
-                if !member.role.is_empty() {
-                    text(member.role.as_str()).size(11.0).color(text_secondary)
-                } else {
-                    text("").size(11.0).color(text_muted)
-                },
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-            text(meta).size(10.5).color(pcol),
-        ]
-        .spacing(2);
+        // Animated mini-bee badge (flapping wings when working, curled with Zzz when sleeping, withered wax when dormant)
+        let bee_badge = canvas(RosterBeeCanvas {
+            phase: self.swarm.anim_phase,
+            is_working,
+            is_failed,
+            vitality,
+            profile_col: pcol,
+            success,
+            danger,
+            text_muted,
+            seed,
+        })
+        .width(Length::Fixed(42.0))
+        .height(Length::Fixed(28.0));
 
-        let mut row_el = row![left, space::horizontal()].align_y(Alignment::Center);
+        let name_col = if is_withered {
+            Color { a: 0.62, ..text_primary }
+        } else {
+            text_primary
+        };
+        let mut top_row = row![
+            text(format!("@{}", member.name))
+                .size(12.0)
+                .font(font_semibold())
+                .color(name_col),
+            space::horizontal(),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .width(Fill);
+
         if !member.conversation_id.is_empty() {
             let cid = member.conversation_id.clone();
             let prof = member.profile.clone();
             let title = format!("@{}", member.name);
-            row_el = row_el.push(
+            top_row = top_row.push(
                 button(text("Open").size(11.0).font(font_medium()).color(accent))
                     .on_press(Message::OpenSwarmMemberConversation {
                         profile: prof,
                         conversation_id: cid,
                         title,
                     })
-                    .padding([3, 8])
+                    .padding([2, 8])
                     .style(move |_, status| ghost_btn_style(status, bg_hover, accent, 7.0)),
             );
         }
 
-        container(row_el)
+        let mut details = column![top_row].spacing(2).width(Fill);
+        if !member.role.is_empty() {
+            let role_col = if is_withered {
+                Color { a: 0.55, ..text_muted }
+            } else {
+                text_secondary
+            };
+            details = details.push(
+                text(member.role.as_str())
+                    .size(10.8)
+                    .color(role_col)
+                    .wrapping(text::Wrapping::WordOrGlyph)
+                    .width(Fill),
+            );
+        }
+        let meta_col = if is_withered {
+            Color { a: 0.58, ..text_muted }
+        } else if is_working {
+            success
+        } else {
+            pcol
+        };
+        details = details.push(text(meta).size(10.2).color(meta_col));
+
+        let card_row = row![bee_badge, details]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Fill);
+
+        let card_border = if is_working {
+            Color { a: 0.45, ..success }
+        } else if is_withered {
+            Color { a: 0.45, ..border_subtle }
+        } else {
+            border_subtle
+        };
+        let card_bg = if is_withered {
+            Color { a: 0.55, ..bg_composer }
+        } else {
+            bg_composer
+        };
+
+        container(card_row)
             .padding([7, 9])
             .width(Fill)
             .style(move |_| container::Style {
-                background: Some(Background::Color(bg_composer)),
+                background: Some(Background::Color(card_bg)),
                 border: Border {
                     radius: 9.0.into(),
                     width: 1.0,
-                    color: border_subtle,
+                    color: card_border,
                 },
                 ..container::Style::default()
             })
@@ -1647,7 +1735,7 @@ impl App {
 
         let mut feed = column![].spacing(7).padding([6, 12]).width(Fill);
         let mut shown = 0usize;
-        for msg in snap.messages.iter().rev().take(120).rev() {
+        for msg in snap.messages.iter() {
             if let Some(filter) = &self.swarm.channel_filter
                 && msg.channel != *filter
             {
@@ -1697,18 +1785,58 @@ impl App {
             ..container::Style::default()
         });
 
-        column![
+        let mut board_col = column![
             container(scrollable(ch_row).direction(scrollable::Direction::Horizontal(
                 scrollable::Scrollbar::new().width(3).scroller_width(3),
             )))
             .padding([4, 12])
             .width(Fill),
-            scrollable(feed).width(Fill).height(Fill),
-            composer,
+            scrollable(feed)
+                .id(SWARM_BOARD_SCROLL_ID)
+                .on_scroll(Message::SwarmBoardScrolled)
+                .width(Fill)
+                .height(Fill),
         ]
         .width(Fill)
-        .height(Fill)
-        .into()
+        .height(Fill);
+
+        if self.swarm.board_scroll_paused {
+            let honey = Color::from_rgb8(0xF5, 0xB8, 0x2E);
+            let honey_bg = Color::from_rgba8(0xF5, 0xB8, 0x2E, 0.16);
+            let resume_btn = button(
+                row![
+                    text("Автопролистывание остановлено — нажмите, чтобы вернуться ↓")
+                        .size(11.0)
+                        .font(font_semibold())
+                        .color(honey),
+                ]
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::SwarmBoardJumpToLatest)
+            .padding([6, 12])
+            .width(Fill)
+            .style(move |_, status| {
+                let bg = if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                    Color::from_rgba8(0xF5, 0xB8, 0x2E, 0.28)
+                } else {
+                    honey_bg
+                };
+                button::Style {
+                    background: Some(Background::Color(bg)),
+                    text_color: honey,
+                    border: Border {
+                        radius: 0.0.into(),
+                        width: 1.0,
+                        color: Color { a: 0.45, ..honey },
+                    },
+                    ..button::Style::default()
+                }
+            });
+            board_col = board_col.push(resume_btn);
+        }
+
+        board_col = board_col.push(composer);
+        board_col.into()
     }
 
     fn view_swarm_board_msg<'a>(&'a self, msg: &'a SwarmBoardMessage) -> Element<'a, Message> {

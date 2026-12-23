@@ -631,16 +631,26 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
             orig_to_vis.insert(orig_i, vis_i);
         }
 
+        // Organic Honeycomb Cluster layout:
+        // - Up to 6 hottest/earliest cells form a cozy inner hexagonal ring right around HIVE
+        // - Next 8..10 cells form a staggered middle honeycomb ring (so there's no hollow empty ring!)
+        // - Remaining cells (in All mode) sit on the outer dormant rim as compact mini-hexes
+        let multi_tier = !self.compact && n >= 7;
         let two_ring = n > 14;
-        let inner_count = if two_ring { 12.min(n) } else { n };
-        let outer_count = n.saturating_sub(inner_count);
+        let core_ring_count = if multi_tier { 6.min(n) } else { n };
+        let mid_ring_count = if multi_tier {
+            (n.saturating_sub(core_ring_count)).min(if two_ring { 8 } else { 10 })
+        } else {
+            0
+        };
+        let outer_count = n.saturating_sub(core_ring_count + mid_ring_count);
         let dense = n > 10;
         let hub_r = if self.compact {
             19.0
         } else if two_ring {
             21.0
         } else if dense {
-            22.0
+            23.0
         } else {
             26.0
         };
@@ -649,16 +659,16 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
         } else if two_ring {
             14.5
         } else if dense {
-            16.0
+            16.5
         } else {
             21.0
         };
-        let orbit_rx = (w * if two_ring { 0.28 } else if dense { 0.36 } else { 0.34 })
-            .max(hub_r + node_r + 16.0);
-        let orbit_ry = (h * if two_ring { 0.27 } else if dense { 0.36 } else { 0.34 })
-            .max(hub_r + node_r + 12.0);
-        let outer_rx = (w * 0.44).max(orbit_rx + 26.0);
-        let outer_ry = (h * 0.43).max(orbit_ry + 24.0);
+        let core_rx = (w * if multi_tier { 0.21 } else { 0.34 }).max(hub_r + node_r + 18.0);
+        let core_ry = (h * if multi_tier { 0.22 } else { 0.34 }).max(hub_r + node_r + 15.0);
+        let mid_rx = (w * if two_ring { 0.35 } else { 0.39 }).max(core_rx + node_r * 2.1);
+        let mid_ry = (h * if two_ring { 0.34 } else { 0.38 }).max(core_ry + node_r * 1.9);
+        let outer_rx = (w * 0.46).max(mid_rx + 22.0);
+        let outer_ry = (h * 0.45).max(mid_ry + 20.0);
 
         // Compute node positions (with smooth spring bloom-out from HIVE during birth
         // and subtle outward drift as cells wither)
@@ -666,17 +676,27 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
         let mut is_outer_ring = Vec::with_capacity(n);
         for (i, &orig_i) in visible_indices.iter().enumerate() {
             let lc = lifecycles[orig_i];
-            let (target_x, target_y, outer) = if i < inner_count {
-                let angle = -PI * 0.5 + TAU * (i as f32) / (inner_count.max(1) as f32);
-                // Gently drift withered cells slightly outward on the orbit
-                let drift = 1.0 + (1.0 - lc.vitality) * 0.08;
+            let (target_x, target_y, outer) = if i < core_ring_count {
+                let angle = -PI * 0.5 + TAU * (i as f32) / (core_ring_count.max(1) as f32);
+                let drift = 1.0 + (1.0 - lc.vitality) * 0.07;
                 (
-                    center.x + orbit_rx * drift * angle.cos(),
-                    center.y + orbit_ry * drift * angle.sin(),
+                    center.x + core_rx * drift * angle.cos(),
+                    center.y + core_ry * drift * angle.sin(),
+                    false,
+                )
+            } else if i < core_ring_count + mid_ring_count {
+                let mi = i - core_ring_count;
+                // Stagger half a step so middle-ring hexes nestle cleanly between inner-ring hexes!
+                let stagger = PI / (mid_ring_count.max(1) as f32);
+                let angle = -PI * 0.5 + stagger + TAU * (mi as f32) / (mid_ring_count.max(1) as f32);
+                let drift = 1.0 + (1.0 - lc.vitality) * 0.06;
+                (
+                    center.x + mid_rx * drift * angle.cos(),
+                    center.y + mid_ry * drift * angle.sin(),
                     false,
                 )
             } else {
-                let oi = i - inner_count;
+                let oi = i - core_ring_count - mid_ring_count;
                 let angle = -PI * 0.5 + TAU * (oi as f32) / (outer_count.max(1) as f32);
                 (
                     center.x + outer_rx * angle.cos(),
@@ -692,23 +712,38 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
             is_outer_ring.push(outer);
         }
 
-        // Subtle orbital guide ring(s)
+        // Subtle honeycomb orbital guide rings + warm core ambient glow
+        frame.fill(
+            &Path::circle(center, (core_rx.min(core_ry) * 0.85).max(hub_r * 1.8)),
+            Color { a: 0.045, ..honey_gold },
+        );
         if n > 0 {
-            let orbit_ring = ellipse_path(center.x, center.y, orbit_rx, orbit_ry);
+            let core_ring = ellipse_path(center.x, center.y, core_rx, core_ry);
             frame.stroke(
-                &orbit_ring,
+                &core_ring,
                 Stroke {
                     style: canvas::Style::Solid(Color { a: 0.22, ..self.border }),
                     width: 1.0,
                     ..Stroke::default()
                 },
             );
+            if mid_ring_count > 0 {
+                let mid_ring = ellipse_path(center.x, center.y, mid_rx, mid_ry);
+                frame.stroke(
+                    &mid_ring,
+                    Stroke {
+                        style: canvas::Style::Solid(Color { a: 0.16, ..self.border }),
+                        width: 1.0,
+                        ..Stroke::default()
+                    },
+                );
+            }
             if outer_count > 0 {
                 let outer_ring = ellipse_path(center.x, center.y, outer_rx, outer_ry);
                 frame.stroke(
                     &outer_ring,
                     Stroke {
-                        style: canvas::Style::Solid(Color { a: 0.14, ..self.border }),
+                        style: canvas::Style::Solid(Color { a: 0.12, ..self.border }),
                         width: 1.0,
                         ..Stroke::default()
                     },
@@ -1171,19 +1206,19 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
                 ..canvas::Text::default()
             });
 
-            // Agent @name label (always visible on inner ring, gently dimmed when withered)
+            // Agent @name label with dark backing pill so text never clashes with honeycomb lines
             let short_name = truncate_label(&m.name, if self.compact || dense { 9 } else { 13 });
-            let label_pos = if dense {
-                let vx = pt.x - center.x;
-                let vy = pt.y - center.y;
-                let dist = vx.hypot(vy).max(1.0);
-                let out = eff_r + 11.0;
-                Point::new(pt.x + (vx / dist) * out, pt.y + (vy / dist) * out)
-            } else {
-                Point::new(pt.x, pt.y + eff_r + 9.0)
-            };
+            let label_str = format!("@{short_name}");
+            let label_pos = Point::new(pt.x, pt.y + eff_r + 10.0);
+            let pill_w = (label_str.chars().count() as f32 * 5.4 + 8.0).clamp(32.0, 96.0);
+            let pill_h = 13.0_f32;
+            frame.fill_rectangle(
+                Point::new(label_pos.x - pill_w * 0.5, label_pos.y - pill_h * 0.5),
+                Size::new(pill_w, pill_h),
+                Color { a: 0.78 * vis_alpha, ..self.bg },
+            );
             frame.fill_text(canvas::Text {
-                content: format!("@{short_name}"),
+                content: label_str,
                 position: label_pos,
                 color: Color { a: vis_alpha, ..self.text_primary },
                 size: iced::Pixels(if self.compact || dense { 8.5 } else { 10.0 }),
@@ -1772,6 +1807,126 @@ fn truncate_label(s: &str, max_chars: usize) -> String {
         out.push(ch);
     }
     out
+}
+
+/// Compact animated bee badge (`42x28`) for Roster cards in the Overview tab:
+/// - `working`: actively hovering/bobbing bee with fast-flapping wings + emerald pollen glow
+/// - `sleeping` (`!working && vitality >= 0.35 && !failed`): curled perched bee + floating `z`/`Zzz`
+/// - `withered` (`vitality < 0.35 || failed`): desaturated cracked aged-wax mini-hex + dim dormant bee
+pub struct RosterBeeCanvas {
+    pub phase: f32,
+    pub is_working: bool,
+    pub is_failed: bool,
+    pub vitality: f32,
+    pub profile_col: Color,
+    pub success: Color,
+    pub danger: Color,
+    pub text_muted: Color,
+    pub seed: f32,
+}
+
+impl<Message> canvas::Program<Message> for RosterBeeCanvas {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let cx = bounds.width * 0.44;
+        let cy = bounds.height * 0.56;
+        let withered = !self.is_working && (self.vitality < 0.35 || self.is_failed);
+        let accent_col = if self.is_failed {
+            self.danger
+        } else {
+            lerp_color(WITHERED_WAX, self.profile_col, self.vitality.powf(0.75))
+        };
+
+        // Mini honeycomb cell backdrop behind the bee
+        let cell_r = if withered { 9.5 } else { 11.5 };
+        let cell_hex = hex_path(Point::new(cx, cy), cell_r);
+        let cell_alpha = if withered { 0.38 } else { 0.85 };
+        frame.fill(
+            &cell_hex,
+            Color {
+                a: if self.is_working { 0.22 } else { 0.11 },
+                ..accent_col
+            },
+        );
+        frame.stroke(
+            &cell_hex,
+            Stroke {
+                style: canvas::Style::Solid(Color { a: cell_alpha, ..accent_col }),
+                width: if self.is_working { 1.6 } else { 1.1 },
+                line_join: LineJoin::Round,
+                ..Stroke::default()
+            },
+        );
+
+        if self.is_working {
+            // Energetic hovering figure-8 bobbing + emerald working shimmer + fast-flapping wings
+            let t = self.phase * 2.8 + self.seed * 1.9;
+            let pulse = 0.5 + 0.5 * (t * 1.6).sin();
+            frame.fill(
+                &Path::circle(Point::new(cx, cy), cell_r + 2.0 + pulse * 2.5),
+                Color { a: 0.12 + 0.10 * pulse, ..self.success },
+            );
+            let bx = cx + t.cos() * 3.8;
+            let by = cy - 1.0 + (t * 2.0).sin() * 2.4;
+            let heading = ((t * 2.0).cos() * 4.8).atan2(-t.sin() * 3.8) * 0.25;
+            draw_bee(&mut frame, Point::new(bx, by), heading, self.phase * 1.5 + self.seed, 0.92, false, false);
+        } else if withered {
+            // Withered cracked wax cell + small dormant bee
+            let crack = Path::new(|b| {
+                b.move_to(Point::new(cx - 5.0, cy - 4.0));
+                b.line_to(Point::new(cx, cy));
+                b.line_to(Point::new(cx + 5.5, cy + 3.5));
+            });
+            frame.stroke(
+                &crack,
+                Stroke {
+                    style: canvas::Style::Solid(Color::from_rgba8(0x28, 0x22, 0x1A, 0.65)),
+                    width: 1.0,
+                    line_cap: LineCap::Round,
+                    ..Stroke::default()
+                },
+            );
+            draw_bee(&mut frame, Point::new(cx, cy + 1.0), 0.15, self.seed, 0.66, false, true);
+        } else {
+            // Sleeping perched bee + animated floating z / Zzz (fixed constant 8.5px font size!)
+            let breathe = (self.phase * 1.6 + self.seed).sin() * 0.7;
+            draw_bee(
+                &mut frame,
+                Point::new(cx - 1.0, cy + 1.0 + breathe),
+                -0.18,
+                self.phase + self.seed,
+                0.86,
+                false,
+                true,
+            );
+            let drift = (self.phase * 0.7 + self.seed * 0.37) % 1.0;
+            let z_col = Color {
+                a: (1.0 - drift).clamp(0.18, 0.88),
+                ..self.text_muted
+            };
+            frame.fill_text(canvas::Text {
+                content: if drift < 0.48 { "z".into() } else { "Zzz".into() },
+                position: Point::new(cx + 8.0 + drift * 4.0, cy - 4.0 - drift * 7.5),
+                color: z_col,
+                size: iced::Pixels(8.5),
+                font: font_medium(),
+                align_x: Horizontal::Left.into(),
+                align_y: Vertical::Center,
+                ..canvas::Text::default()
+            });
+        }
+
+        vec![frame.into_geometry()]
+    }
 }
 
 #[cfg(test)]

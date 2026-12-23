@@ -47,6 +47,7 @@ impl App {
             Message::SelectSwarm(sid) => {
                 self.swarm.selected_swarm_id = Some(sid.clone());
                 self.swarm.channel_filter = None;
+                self.swarm.board_scroll_paused = false;
                 self.swarm.replay_active = false;
                 self.swarm.replay_playing = false;
                 self.swarm.replay_cursor = 0.0;
@@ -81,6 +82,12 @@ impl App {
             }
             Message::SetSwarmTab(tab) => {
                 self.swarm.active_tab = tab;
+                if tab == crate::swarm_panel::SwarmTab::Board && !self.swarm.board_scroll_paused {
+                    return Ok(iced::widget::operation::snap_to(
+                        crate::swarm_panel::SWARM_BOARD_SCROLL_ID,
+                        iced::widget::operation::RelativeOffset::END,
+                    ));
+                }
                 Ok(Task::none())
             }
             Message::ToggleSwarmDemo => {
@@ -185,7 +192,29 @@ impl App {
             }
             Message::SetSwarmChannelFilter(ch) => {
                 self.swarm.channel_filter = ch;
+                if !self.swarm.board_scroll_paused {
+                    return Ok(iced::widget::operation::snap_to(
+                        crate::swarm_panel::SWARM_BOARD_SCROLL_ID,
+                        iced::widget::operation::RelativeOffset::END,
+                    ));
+                }
                 Ok(Task::none())
+            }
+            Message::SwarmBoardScrolled(vp) => {
+                let overflow = vp.content_bounds().height > vp.bounds().height + 24.0;
+                if overflow {
+                    self.swarm.board_scroll_paused = vp.relative_offset().y < 0.985;
+                } else {
+                    self.swarm.board_scroll_paused = false;
+                }
+                Ok(Task::none())
+            }
+            Message::SwarmBoardJumpToLatest => {
+                self.swarm.board_scroll_paused = false;
+                Ok(iced::widget::operation::snap_to(
+                    crate::swarm_panel::SWARM_BOARD_SCROLL_ID,
+                    iced::widget::operation::RelativeOffset::END,
+                ))
             }
             Message::SwarmPostDraftChanged(val) => {
                 self.swarm.post_draft = val;
@@ -253,9 +282,25 @@ impl App {
                 self.swarm.loading = false;
                 match res {
                     Ok(snap) => {
+                        let prev_len = self
+                            .swarm
+                            .snapshot
+                            .as_ref()
+                            .map(|s| s.messages.len())
+                            .unwrap_or(0);
+                        let new_len = snap.messages.len();
                         self.swarm.error = None;
                         self.swarm.ingest_snapshot_events(&snap);
                         self.swarm.snapshot = Some(*snap);
+                        if self.swarm.active_tab == crate::swarm_panel::SwarmTab::Board
+                            && !self.swarm.board_scroll_paused
+                            && new_len > prev_len
+                        {
+                            return Ok(iced::widget::operation::snap_to(
+                                crate::swarm_panel::SWARM_BOARD_SCROLL_ID,
+                                iced::widget::operation::RelativeOffset::END,
+                            ));
+                        }
                     }
                     Err(e) => {
                         self.swarm.error = Some(e);

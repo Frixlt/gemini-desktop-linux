@@ -448,6 +448,8 @@ pub(crate) enum Message {
     SwarmVideoExported(Result<PathBuf, String>),
     SwarmAnimTick,
     SetSwarmChannelFilter(Option<String>),
+    SwarmBoardScrolled(iced::widget::scrollable::Viewport),
+    SwarmBoardJumpToLatest,
     SwarmPostDraftChanged(String),
     SubmitSwarmPost,
     StopActiveSwarm,
