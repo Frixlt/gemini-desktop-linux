@@ -173,7 +173,9 @@ impl App {
                 self.swarm.anim_phase = (self.swarm.anim_phase + 0.033) % 10000.0;
                 if self.swarm.replay_active && self.swarm.replay_playing {
                     let max_seq = self.swarm.active_max_seq();
-                    self.swarm.replay_cursor += 0.033 / 1.15;
+                    let dur = crate::swarm_viz::replay_duration_secs(max_seq);
+                    let seq_per_sec = (max_seq + 0.8) / dur.max(1.0);
+                    self.swarm.replay_cursor += 0.033 * seq_per_sec;
                     if self.swarm.replay_cursor >= max_seq + 0.8 {
                         self.swarm.replay_cursor = max_seq + 0.8;
                         self.swarm.replay_playing = false;

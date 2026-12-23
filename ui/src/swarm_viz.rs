@@ -47,6 +47,211 @@ pub fn state_color(state: &str, accent: Color, success: Color, danger: Color, mu
     }
 }
 
+/// Smooth cubic ease-in-out for organic bee acceleration & landing.
+#[inline]
+pub fn ease_in_out_cubic(t: f32) -> f32 {
+    let x = t.clamp(0.0, 1.0);
+    if x < 0.5 {
+        4.0 * x * x * x
+    } else {
+        1.0 - (-2.0 * x + 2.0).powi(3) * 0.5
+    }
+}
+
+/// Elastic ease-out-back for cell sprouting / blooming from the Hive.
+#[inline]
+pub fn ease_out_back(t: f32) -> f32 {
+    let x = t.clamp(0.0, 1.0);
+    let c1 = 1.55_f32;
+    let c3 = c1 + 1.0;
+    1.0 + c3 * (x - 1.0).powi(3) + c1 * (x - 1.0).powi(2)
+}
+
+/// Adaptive replay / MP4 video duration in seconds so both short 9-message demos
+/// and long 600+ message swarms play smoothly and remain watchable.
+pub fn replay_duration_secs(max_seq: f32) -> f32 {
+    let m = max_seq.max(1.0);
+    if m <= 20.0 {
+        (m * 1.15 + 2.0).clamp(8.0, 25.0)
+    } else if m <= 120.0 {
+        25.0 + ((m - 20.0) / 100.0) * 15.0
+    } else {
+        (40.0 + ((m - 120.0).ln_1p() * 2.4)).clamp(40.0, 56.0)
+    }
+}
+
+/// Linear RGB blend between two `iced::Color` values (preserving alpha from `a`).
+#[inline]
+pub fn lerp_color(a: Color, b: Color, t: f32) -> Color {
+    let k = t.clamp(0.0, 1.0);
+    Color {
+        r: a.r + (b.r - a.r) * k,
+        g: a.g + (b.g - a.g) * k,
+        b: a.b + (b.b - a.b) * k,
+        a: a.a,
+    }
+}
+
+/// Weathered aged-wax tint that inactive cells desaturate toward as they wither.
+pub const WITHERED_WAX: Color = Color {
+    r: 0.42,
+    g: 0.39,
+    b: 0.35,
+    a: 1.0,
+};
+
+/// Lifecycle & organic aging state of a single swarm member at a given Live or Replay point.
+#[derive(Debug, Clone, Copy)]
+pub struct MemberLifecycle {
+    /// Earliest message seq where this agent posted or was `@mentioned`.
+    pub first_seen_seq: Option<usize>,
+    /// Most recent message seq <= current cursor where this agent posted or was `@mentioned`.
+    pub last_seen_seq: Option<usize>,
+    /// Whether the agent has appeared yet (in Replay/MP4, strictly chronological!).
+    pub is_born: bool,
+    /// Smooth `0.0..=1.0` bloom-in progress when the agent first appears.
+    pub birth_t: f32,
+    /// Organic vitality in `0.0..=1.0`:
+    /// - `1.0` = active/fresh
+    /// - `0.45..0.99` = resting
+    /// - `0.15..0.45` = withering (desaturating, shrinking, hairline wax cracks)
+    /// - `0.0..0.15` = deeply withered husk / dissolved
+    pub vitality: f32,
+    /// `0.0..=1.0` re-bloom wave if woken after previously withering.
+    pub rebloom_t: f32,
+}
+
+/// Compute chronological birth and organic withering state for every member in `snap`.
+/// Shared by Live Hive, Replay Hive, Timeline, and 1080p MP4 Export so all views agree.
+pub fn compute_member_lifecycles(
+    snap: &SwarmSnapshot,
+    replay_cursor: Option<f32>,
+) -> Vec<MemberLifecycle> {
+    let n = snap.members.len();
+    if n == 0 {
+        return Vec::new();
+    }
+
+    let mut name_to_idx: HashMap<String, usize> = HashMap::with_capacity(n);
+    for (i, m) in snap.members.iter().enumerate() {
+        name_to_idx.insert(m.name.to_lowercase(), i);
+    }
+
+    let head_seq = snap
+        .head_seq
+        .max(snap.messages.last().map(|m| m.seq).unwrap_or(1))
+        .max(1);
+    let cursor_f = replay_cursor.unwrap_or(head_seq as f32);
+    let wither_window = (head_seq as f32 * 0.16).clamp(14.0, 65.0);
+
+    let mut first_seen: Vec<Option<usize>> = vec![None; n];
+    let mut last_seen: Vec<Option<usize>> = vec![None; n];
+    let mut prev_seen: Vec<Option<usize>> = vec![None; n];
+
+    for msg in &snap.messages {
+        let mut mark = |idx: usize, seq: usize| {
+            first_seen[idx] = Some(first_seen[idx].map_or(seq, |cur| cur.min(seq)));
+            if replay_cursor.is_none() || (seq as f32) <= cursor_f + 0.15 {
+                if let Some(prev) = last_seen[idx]
+                    && seq > prev
+                {
+                    prev_seen[idx] = Some(prev);
+                }
+                last_seen[idx] = Some(last_seen[idx].map_or(seq, |cur| cur.max(seq)));
+            }
+        };
+
+        if let Some(&fi) = name_to_idx.get(&msg.author.to_lowercase()) {
+            mark(fi, msg.seq);
+        }
+        for target in &msg.mentions {
+            if let Some(&ti) = name_to_idx.get(&target.to_lowercase()) {
+                mark(ti, msg.seq);
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(n);
+    for (i, m) in snap.members.iter().enumerate() {
+        let fs = first_seen[i];
+        let ls = last_seen[i].or_else(|| {
+            if replay_cursor.is_none() && m.last_post_seq > 0 {
+                Some(m.last_post_seq)
+            } else {
+                None
+            }
+        });
+
+        let (is_born, birth_t) = if let Some(rc) = replay_cursor {
+            if let Some(s0) = fs {
+                // Agents appear right as their first message/mention starts flying!
+                let birth_start = (s0 as f32 - 0.85).max(0.0);
+                if rc >= birth_start {
+                    let bt = ((rc - birth_start) / 0.95).clamp(0.0, 1.0);
+                    (true, bt)
+                } else {
+                    (false, 0.0)
+                }
+            } else {
+                // Never participated in any message -> stays hidden in chronological Replay/MP4
+                (false, 0.0)
+            }
+        } else {
+            (true, 1.0)
+        };
+
+        let idle_seqs = if !is_born || (replay_cursor.is_none() && m.state == "working") {
+            0.0
+        } else if let Some(last) = ls {
+            (cursor_f - last as f32).max(0.0)
+        } else if let Some(s0) = fs {
+            (cursor_f - s0 as f32).max(0.0)
+        } else {
+            // Registered member with zero messages in Live mode -> gradually withered
+            wither_window * 0.9
+        };
+
+        let vitality = if !is_born {
+            0.0
+        } else if idle_seqs <= 2.5 {
+            1.0
+        } else {
+            let norm = (idle_seqs - 2.5) / wither_window;
+            if norm >= 1.45 {
+                0.04
+            } else {
+                (1.0 - (norm / 1.45).clamp(0.0, 1.0).powf(0.82)).clamp(0.04, 1.0)
+            }
+        };
+
+        // Detect re-bloom: agent woke up after a long dormant gap
+        let rebloom_t = if is_born
+            && let (Some(last), Some(prev)) = (ls, prev_seen[i])
+            && (last.saturating_sub(prev) as f32) >= wither_window * 0.45
+        {
+            let since_wake = cursor_f - last as f32;
+            if (0.0..=1.8).contains(&since_wake) {
+                (since_wake / 1.8).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+
+        out.push(MemberLifecycle {
+            first_seen_seq: fs,
+            last_seen_seq: ls,
+            is_born,
+            birth_t,
+            vitality,
+            rebloom_t,
+        });
+    }
+
+    out
+}
+
 #[derive(Debug, Clone)]
 pub struct SwarmEdge {
     pub from_idx: Option<usize>, // None => Central Hive Hub
@@ -210,7 +415,7 @@ pub fn build_demo_snapshot(phase: f32) -> SwarmSnapshot {
             author: "reviewer-2".into(),
             profile: "2".into(),
             channel: "qa".into(),
-            text: "Replay scrubber and MP4 video exporter verified.".into(),
+            text: "Replay scrubber and 1080p MP4 video exporter verified.".into(),
             mentions: vec!["queen-1".into()],
             ..Default::default()
         },
@@ -237,7 +442,8 @@ pub fn build_demo_snapshot(phase: f32) -> SwarmSnapshot {
             author: "coder-3".into(),
             profile: "3".into(),
             channel: "ui".into(),
-            text: "One-shot message flights & Queen Bee crown animation tuned at 30 FPS.".into(),
+            text: "Organic withering + chronological bloom & Queen Bee animation tuned at 30 FPS."
+                .into(),
             mentions: vec!["queen-1".into()],
             ..Default::default()
         },
@@ -264,28 +470,32 @@ pub fn build_demo_snapshot(phase: f32) -> SwarmSnapshot {
         plan: SwarmPlan {
             goal: Some(SwarmPlanGoal {
                 title: "Multi-Account Bee Hive Demo".into(),
-                line: "Event-driven bees, sleep/wake & replay across profiles 1, 2, 3, 4".into(),
+                line: "Event-driven bees, withering & 1080p replay across profiles 1, 2, 3, 4"
+                    .into(),
             }),
             tasks,
             threads: vec![
                 SwarmPlanThread {
                     id: "t1".into(),
                     title: "Hive Canvas & Bees".into(),
-                    goal: "One-shot flights + sleeping Zzz + wake bursts".into(),
-                    now: "Bees fly once per message & wake target nodes".into(),
+                    goal: "One-shot flights + organic withering + wake bursts".into(),
+                    now: "Bees fly once per message & inactive cells gently wither".into(),
                     state: "active".into(),
                     tasks: vec![
                         "Event-driven carrier flights".into(),
-                        "Sleep Zzz & wake ripple".into(),
+                        "Organic withering & re-bloom".into(),
                     ],
                 },
                 SwarmPlanThread {
                     id: "t2".into(),
-                    title: "Replay & MP4 Export".into(),
-                    goal: "Scrub message history & export H.264 video".into(),
-                    now: "Ready to replay or export MP4".into(),
+                    title: "Replay & 1080p MP4 Export".into(),
+                    goal: "Chronological appearance + Full HD long timeline".into(),
+                    now: "Ready to replay or export 1080p MP4".into(),
                     state: "active".into(),
-                    tasks: vec!["Replay scrubber".into(), "ffmpeg MP4 export".into()],
+                    tasks: vec![
+                        "Chronological Replay".into(),
+                        "1080p ffmpeg MP4 export".into(),
+                    ],
                 },
             ],
             stopped: false,
@@ -305,9 +515,13 @@ pub fn build_demo_snapshot(phase: f32) -> SwarmSnapshot {
 
 /// Interactive animated Bee Hive topology canvas (`iced::widget::Canvas`).
 ///
-/// Carrier bees fly **once** per message (either when a new message arrives live or as
-/// `replay_cursor` passes `edge.seq` during Replay). Agent bees visibly sleep (`Zzz`) when
-/// waiting/idle, burst awake on arrival/mention, and forage while `working`.
+/// - Carrier bees fly **once** per message along cubic-eased Bézier curves with 5-droplet
+///   pollen trails, departure flashes, and arrival pollen bursts.
+/// - In Replay, agents appear **strictly in chronological order** (`first_seen_seq`), blooming
+///   outward from the HIVE with a golden sprout ring.
+/// - Inactive agents gradually **wither** ("увядание"): wax desaturates, hex shrinks, subtle
+///   hairline cracks appear, bee & label fade away — and re-bloom with a double golden ripple
+///   if woken again later.
 pub struct SwarmHiveCanvas<'a> {
     pub snap: Option<&'a SwarmSnapshot>,
     pub phase: f32,
@@ -342,58 +556,75 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
         let h = bounds.height.max(1.0);
         let center = Point::new(w * 0.5, h * 0.5);
 
-        // 1. Subtle dark/light backdrop + golden honeycomb hex background grid
+        // 1. Dark/light backdrop + living radial-shimmer golden honeycomb grid
         frame.fill_rectangle(Point::ORIGIN, bounds.size(), self.bg_card);
-        draw_honeycomb_grid(&mut frame, w, h, self.phase, self.border);
+        draw_honeycomb_grid(&mut frame, w, h, center, self.phase, self.border);
 
         let honey_gold = Color::from_rgb8(0xF5, 0xB8, 0x2E);
         let honey_glow = Color::from_rgba8(0xF5, 0xB8, 0x2E, 0.16);
 
-        // 2. Select visible agents (Focus top 14 active/recent by default when > 14 agents;
-        //    or 2-ring concentric layout in All mode so 50-100+ agents stay readable).
+        // 2. Compute shared lifecycle (chronological birth + organic withering)
         let all_members: &[SwarmMember] = self.snap.map(|s| s.members.as_slice()).unwrap_or(&[]);
         let total_n = all_members.len();
+        let lifecycles = self
+            .snap
+            .map(|s| compute_member_lifecycles(s, self.replay_cursor))
+            .unwrap_or_default();
         let ref_seq = self
             .replay_cursor
             .map(|c| c.ceil() as usize)
             .unwrap_or_else(|| self.snap.map(|s| s.head_seq).unwrap_or(1))
             .max(1);
-
         let edges = self.snap.map(extract_edges).unwrap_or_default();
-        let mut member_recent_seq = vec![0usize; total_n];
-        for (i, m) in all_members.iter().enumerate() {
-            member_recent_seq[i] = m.last_post_seq;
-        }
-        for edge in &edges {
-            if edge.seq <= ref_seq {
-                if let Some(fi) = edge.from_idx {
-                    member_recent_seq[fi] = member_recent_seq[fi].max(edge.seq);
-                }
-                if let Some(ti) = edge.to_idx {
-                    member_recent_seq[ti] = member_recent_seq[ti].max(edge.seq);
-                }
-            }
-        }
 
-        let mut ranked: Vec<usize> = (0..total_n).collect();
-        ranked.sort_by(|&a, &b| {
-            let ma = &all_members[a];
-            let mb = &all_members[b];
-            let wa = usize::from(ma.state == "working");
-            let wb = usize::from(mb.state == "working");
-            wb.cmp(&wa)
-                .then_with(|| member_recent_seq[b].cmp(&member_recent_seq[a]))
-                .then_with(|| mb.wake_count.cmp(&ma.wake_count))
-                .then_with(|| ma.name.cmp(&mb.name))
-        });
-
+        // Build chronological / active visible list:
+        // - In Replay: ONLY born agents (`lc.is_born`) appear!
+        //   Keep stable chronological angular order for Replay so nodes never jump around.
+        // - In Live: sort by working + vitality + recency; in Focus mode hide completely
+        //   withered husks beyond `focus_cap`.
         let focus_cap = if self.compact { 10 } else { 14 };
-        let focused = !self.show_all_members && total_n > focus_cap;
-        let visible_indices: Vec<usize> = if focused {
-            ranked.into_iter().take(focus_cap).collect()
+        let (visible_indices, focused, born_count) = if self.replay_cursor.is_some() {
+            let mut born: Vec<usize> = (0..total_n).filter(|&i| lifecycles[i].is_born).collect();
+            let born_total = born.len();
+            // Stable chronological order by (first_seen_seq, orig_idx)
+            born.sort_by_key(|&i| (lifecycles[i].first_seen_seq.unwrap_or(usize::MAX), i));
+            if !self.show_all_members && born.len() > focus_cap {
+                // Keep living cells (`vitality > 0.15`) + most recently active up to focus_cap,
+                // while preserving their chronological order so nothing jumps!
+                let mut by_vit = born.clone();
+                by_vit.sort_by(|&a, &b| {
+                    lifecycles[b]
+                        .vitality
+                        .total_cmp(&lifecycles[a].vitality)
+                        .then_with(|| lifecycles[b].last_seen_seq.cmp(&lifecycles[a].last_seen_seq))
+                });
+                let keep: std::collections::HashSet<usize> =
+                    by_vit.into_iter().take(focus_cap).collect();
+                born.retain(|i| keep.contains(i));
+                (born, true, born_total)
+            } else {
+                (born, false, born_total)
+            }
         } else {
-            ranked
+            let mut ranked: Vec<usize> = (0..total_n).collect();
+            ranked.sort_by(|&a, &b| {
+                let ma = &all_members[a];
+                let mb = &all_members[b];
+                let wa = usize::from(ma.state == "working");
+                let wb = usize::from(mb.state == "working");
+                wb.cmp(&wa)
+                    .then_with(|| lifecycles[b].vitality.total_cmp(&lifecycles[a].vitality))
+                    .then_with(|| lifecycles[b].last_seen_seq.cmp(&lifecycles[a].last_seen_seq))
+                    .then_with(|| mb.wake_count.cmp(&ma.wake_count))
+                    .then_with(|| ma.name.cmp(&mb.name))
+            });
+            let is_focused = !self.show_all_members && total_n > focus_cap;
+            if is_focused {
+                ranked.truncate(focus_cap);
+            }
+            (ranked, is_focused, total_n)
         };
+
         let n = visible_indices.len();
         let mut orig_to_vis: HashMap<usize, usize> = HashMap::with_capacity(n);
         for (vis_i, &orig_i) in visible_indices.iter().enumerate() {
@@ -429,23 +660,36 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
         let outer_rx = (w * 0.44).max(orbit_rx + 26.0);
         let outer_ry = (h * 0.43).max(orbit_ry + 24.0);
 
+        // Compute node positions (with smooth spring bloom-out from HIVE during birth
+        // and subtle outward drift as cells wither)
         let mut node_pts = Vec::with_capacity(n);
         let mut is_outer_ring = Vec::with_capacity(n);
-        for i in 0..n {
-            if i < inner_count {
+        for (i, &orig_i) in visible_indices.iter().enumerate() {
+            let lc = lifecycles[orig_i];
+            let (target_x, target_y, outer) = if i < inner_count {
                 let angle = -PI * 0.5 + TAU * (i as f32) / (inner_count.max(1) as f32);
-                let x = center.x + orbit_rx * angle.cos();
-                let y = center.y + orbit_ry * angle.sin();
-                node_pts.push(Point::new(x, y));
-                is_outer_ring.push(false);
+                // Gently drift withered cells slightly outward on the orbit
+                let drift = 1.0 + (1.0 - lc.vitality) * 0.08;
+                (
+                    center.x + orbit_rx * drift * angle.cos(),
+                    center.y + orbit_ry * drift * angle.sin(),
+                    false,
+                )
             } else {
                 let oi = i - inner_count;
                 let angle = -PI * 0.5 + TAU * (oi as f32) / (outer_count.max(1) as f32);
-                let x = center.x + outer_rx * angle.cos();
-                let y = center.y + outer_ry * angle.sin();
-                node_pts.push(Point::new(x, y));
-                is_outer_ring.push(true);
-            }
+                (
+                    center.x + outer_rx * angle.cos(),
+                    center.y + outer_ry * angle.sin(),
+                    true,
+                )
+            };
+
+            let bloom = ease_out_back(lc.birth_t);
+            let px = center.x + (target_x - center.x) * bloom;
+            let py = center.y + (target_y - center.y) * bloom;
+            node_pts.push(Point::new(px, py));
+            is_outer_ring.push(outer);
         }
 
         // Subtle orbital guide ring(s)
@@ -478,6 +722,7 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
         let mut active_flights: Vec<ActiveFlight> = Vec::new();
         let mut replay_awake = vec![false; n];
         let mut node_wake_progress = vec![0.0_f32; n];
+        let mut departure_flash = vec![0.0_f32; n];
         type EdgeKey = (Option<usize>, Option<usize>);
         type EdgeStats = (usize, usize, Color, usize);
         let mut past_edges: HashMap<EdgeKey, EdgeStats> = HashMap::new();
@@ -508,10 +753,17 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
                 if raw < 0.0 {
                     continue;
                 }
-                if let Some(fi) = vis_from && raw <= 1.35 {
+                if let Some(fi) = vis_from
+                    && raw <= 1.35
+                {
                     replay_awake[fi] = true;
+                    if raw <= 0.28 {
+                        departure_flash[fi] = departure_flash[fi].max(1.0 - raw / 0.28);
+                    }
                 }
-                if let Some(ti) = vis_to && (0.85..=2.2).contains(&raw) {
+                if let Some(ti) = vis_to
+                    && (0.85..=2.2).contains(&raw)
+                {
                     replay_awake[ti] = true;
                     if raw <= 1.5 {
                         node_wake_progress[ti] = ((raw - 0.85) / 0.65).clamp(0.0, 1.0);
@@ -526,6 +778,13 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
 
             let is_flying = flight_t.is_some_and(|t| (0.0..=1.0).contains(&t));
             let is_arriving = flight_t.is_some_and(|t| t > 1.0 && t <= 1.45);
+            if is_flying
+                && let Some(t) = flight_t
+                && t <= 0.24
+                && let Some(fi) = vis_from
+            {
+                departure_flash[fi] = departure_flash[fi].max(1.0 - t / 0.24);
+            }
             if is_arriving && let Some(ti) = vis_to {
                 let wp = ((flight_t.unwrap_or(1.0) - 1.0) / 0.45).clamp(0.0, 1.0);
                 node_wake_progress[ti] = node_wake_progress[ti].max(wp);
@@ -546,27 +805,37 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
             }
         }
 
-        // Draw top-24 aggregated past connections (by recency & traffic) so dense swarms stay legible
+        // Draw top-24 aggregated past connections (faded by recency & endpoint vitality!)
         let mut sorted_past: Vec<_> = past_edges.into_iter().collect();
         sorted_past.sort_by(|a, b| b.1.1.cmp(&a.1.1).then_with(|| b.1.0.cmp(&a.1.0)));
-        for ((from_idx, to_idx), (count, last_seq, edge_col, curve_idx)) in sorted_past.into_iter().take(24) {
+        for ((from_idx, to_idx), (count, last_seq, edge_col, curve_idx)) in
+            sorted_past.into_iter().take(24)
+        {
             let p0 = from_idx.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
             let p2 = to_idx.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
+            let v_from = from_idx
+                .map(|i| lifecycles[visible_indices[i]].vitality)
+                .unwrap_or(1.0);
+            let v_to = to_idx
+                .map(|i| lifecycles[visible_indices[i]].vitality)
+                .unwrap_or(1.0);
+            let end_vit = (v_from.max(v_to)).clamp(0.15, 1.0);
             let ctrl = bezier_control_point(p0, p2, curve_idx);
             let arc = Path::new(|b| {
                 b.move_to(p0);
                 b.quadratic_curve_to(ctrl, p2);
             });
             let age = ref_seq.saturating_sub(last_seq) as f32;
-            let recency = (1.0 - (age / 40.0).min(0.65)).clamp(0.35, 1.0);
-            let freq_boost = ((count as f32).ln_1p() * 0.11).min(0.22);
-            let alpha = (0.18 * recency + freq_boost).clamp(0.15, 0.44);
+            let recency = (1.0 - (age / 45.0).min(0.72)).clamp(0.22, 1.0);
+            let freq_boost = ((count as f32).ln_1p() * 0.10).min(0.20);
+            let alpha = ((0.18 * recency + freq_boost) * end_vit).clamp(0.06, 0.44);
             let width = ((if self.compact { 1.0 } else { 1.2 }) + (count as f32).ln_1p() * 0.35)
                 .min(if self.compact { 2.0 } else { 2.5 });
+            let tinted = lerp_color(WITHERED_WAX, edge_col, end_vit);
             frame.stroke(
                 &arc,
                 Stroke {
-                    style: canvas::Style::Solid(Color { a: alpha, ..edge_col }),
+                    style: canvas::Style::Solid(Color { a: alpha, ..tinted }),
                     width,
                     line_cap: LineCap::Round,
                     ..Stroke::default()
@@ -586,15 +855,15 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
             frame.stroke(
                 &arc,
                 Stroke {
-                    style: canvas::Style::Solid(Color { a: 0.78, ..*edge_col }),
-                    width: if self.compact { 2.0 } else { 2.6 },
+                    style: canvas::Style::Solid(Color { a: 0.82, ..*edge_col }),
+                    width: if self.compact { 2.0 } else { 2.7 },
                     line_cap: LineCap::Round,
                     ..Stroke::default()
                 },
             );
         }
 
-        // Also incorporate explicit live wake_bursts
+        // Also incorporate explicit live wake_bursts & re-blooms
         if self.replay_cursor.is_none()
             && let Some(bursts) = self.wake_bursts
         {
@@ -608,11 +877,45 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
                 }
             }
         }
+        for (vis_i, &orig_i) in visible_indices.iter().enumerate() {
+            let rb = lifecycles[orig_i].rebloom_t;
+            if rb > 0.01 {
+                node_wake_progress[vis_i] = node_wake_progress[vis_i].max(rb);
+            }
+        }
 
-        // 4. Central Hive Hub hexagon with warm pulsing honey halo
-        let pulse = 0.5 + 0.5 * (self.phase * 2.4).sin();
-        let halo_hex = hex_path(center, hub_r + 5.0 + pulse * 4.5);
-        frame.fill(&halo_hex, Color { a: 0.10 + 0.10 * pulse, ..honey_gold });
+        // 4. Central Hive Hub: double-ringed living hex + slowly rotating golden honey arc ring
+        let pulse = 0.5 + 0.5 * (self.phase * 2.2).sin();
+        let halo_hex = hex_path(center, hub_r + 6.0 + pulse * 5.0);
+        frame.fill(&halo_hex, Color { a: 0.09 + 0.09 * pulse, ..honey_gold });
+
+        // Slowly rotating 6-segment golden orbital ring around the HIVE core
+        let ring_r = hub_r + 5.5;
+        let rot_base = self.phase * 0.35;
+        for seg in 0..6 {
+            let a0 = rot_base + (seg as f32) * (TAU / 6.0);
+            let a1 = a0 + 0.55;
+            let arc_seg = Path::new(|b| {
+                for step in 0..=6 {
+                    let a = a0 + (a1 - a0) * (step as f32 / 6.0);
+                    let pt = Point::new(center.x + ring_r * a.cos(), center.y + ring_r * a.sin());
+                    if step == 0 {
+                        b.move_to(pt);
+                    } else {
+                        b.line_to(pt);
+                    }
+                }
+            });
+            frame.stroke(
+                &arc_seg,
+                Stroke {
+                    style: canvas::Style::Solid(Color { a: 0.42 + 0.20 * pulse, ..honey_gold }),
+                    width: 1.4,
+                    line_cap: LineCap::Round,
+                    ..Stroke::default()
+                },
+            );
+        }
 
         let hub_hex = hex_path(center, hub_r);
         frame.fill(&hub_hex, self.bg);
@@ -621,8 +924,17 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
             &hub_hex,
             Stroke {
                 style: canvas::Style::Solid(honey_gold),
-                width: 2.0,
+                width: 2.1,
                 line_join: LineJoin::Round,
+                ..Stroke::default()
+            },
+        );
+        let inner_hub = hex_path(center, hub_r * 0.78);
+        frame.stroke(
+            &inner_hub,
+            Stroke {
+                style: canvas::Style::Solid(Color { a: 0.32, ..honey_gold }),
+                width: 0.9,
                 ..Stroke::default()
             },
         );
@@ -645,12 +957,15 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
             ..canvas::Text::default()
         });
 
-        // 5. Agent Hexagon Nodes + Wake Ripples + Awake/Sleeping Bees
+        // 5. Agent Hexagon Nodes + Organic Withering + Birth Bloom + Wake/Arrival Bursts
         for (i, &orig_i) in visible_indices.iter().enumerate() {
             let m = &all_members[orig_i];
+            let lc = lifecycles[orig_i];
             let pt = node_pts[i];
             let outer = is_outer_ring[i];
-            let pcol = profile_color(&m.profile);
+            let raw_pcol = profile_color(&m.profile);
+            // Desaturate color smoothly toward weathered aged wax as vitality drops
+            let pcol = lerp_color(WITHERED_WAX, raw_pcol, lc.vitality.powf(0.75));
             let scol = state_color(&m.state, self.accent, self.success, self.danger, self.text_muted);
             let is_awake = if self.replay_cursor.is_some() {
                 replay_awake[i]
@@ -658,31 +973,78 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
                 m.state == "working"
             };
             let is_failed = m.state == "failed" || m.state == "error";
+            let vis_alpha = (0.22 + 0.78 * lc.vitality) * lc.birth_t.clamp(0.0, 1.0);
 
             if outer {
-                // Compact mini-hex for quiet/idle outer-ring agents (zero label/Zzz clutter)
-                let mini_r = 6.5;
+                // Compact mini-hex for outer-ring / withered agents (zero label/Zzz clutter)
+                let mini_r = 6.5 * (0.65 + 0.35 * lc.vitality);
                 let hex = hex_path(pt, mini_r);
-                frame.fill(&hex, self.bg);
-                frame.fill(&hex, Color { a: if is_awake { 0.35 } else { 0.14 }, ..pcol });
+                frame.fill(&hex, Color { a: vis_alpha, ..self.bg });
+                frame.fill(
+                    &hex,
+                    Color {
+                        a: (if is_awake { 0.35 } else { 0.14 }) * vis_alpha,
+                        ..pcol
+                    },
+                );
                 frame.stroke(
                     &hex,
                     Stroke {
-                        style: canvas::Style::Solid(if is_failed { self.danger } else { pcol }),
+                        style: canvas::Style::Solid(Color {
+                            a: vis_alpha,
+                            ..if is_failed { self.danger } else { pcol }
+                        }),
                         width: if is_awake { 1.6 } else { 1.0 },
                         line_join: LineJoin::Round,
                         ..Stroke::default()
                     },
                 );
-                let dot_c = if is_awake { self.success } else { scol };
-                frame.fill(&Path::circle(pt, 2.2), dot_c);
+                if lc.vitality > 0.25 {
+                    let dot_c = Color {
+                        a: vis_alpha,
+                        ..if is_awake { self.success } else { scol }
+                    };
+                    frame.fill(&Path::circle(pt, 2.2), dot_c);
+                }
                 continue;
             }
 
-            // Expanding golden wake ripple when bee wakes up or receives a message
+            // Effective cell radius shrinks organically with withering & pops in with birth_t
+            let eff_r = node_r * (0.64 + 0.36 * lc.vitality) * (0.45 + 0.55 * lc.birth_t);
+
+            // Golden birth-sprout ring when agent newly appears in Replay
+            if lc.birth_t < 0.99 {
+                let sprout_r = eff_r + 3.0 + lc.birth_t * 18.0;
+                frame.stroke(
+                    &Path::circle(pt, sprout_r),
+                    Stroke {
+                        style: canvas::Style::Solid(Color {
+                            a: (1.0 - lc.birth_t) * 0.85,
+                            ..honey_gold
+                        }),
+                        width: 2.0,
+                        ..Stroke::default()
+                    },
+                );
+            }
+
+            // Sender departure flash ring
+            if departure_flash[i] > 0.01 {
+                let df = departure_flash[i];
+                frame.stroke(
+                    &hex_path(pt, eff_r + 4.0 + (1.0 - df) * 10.0),
+                    Stroke {
+                        style: canvas::Style::Solid(Color { a: df * 0.72, ..pcol }),
+                        width: 1.8,
+                        ..Stroke::default()
+                    },
+                );
+            }
+
+            // Expanding golden wake/arrival ripple + 6 radial pollen sparks!
             let wp = node_wake_progress[i];
             if wp > 0.01 {
-                let ring_r = node_r + 4.0 + wp * 18.0;
+                let ring_r = eff_r + 4.0 + wp * 20.0;
                 frame.stroke(
                     &Path::circle(pt, ring_r),
                     Stroke {
@@ -691,41 +1053,108 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
                         ..Stroke::default()
                     },
                 );
+                if lc.rebloom_t > 0.01 {
+                    let ring_r2 = eff_r + 2.0 + wp * 12.0;
+                    frame.stroke(
+                        &Path::circle(pt, ring_r2),
+                        Stroke {
+                            style: canvas::Style::Solid(Color {
+                                a: (1.0 - wp) * 0.65,
+                                ..self.success
+                            }),
+                            width: 1.4,
+                            ..Stroke::default()
+                        },
+                    );
+                }
+                // 6 tiny radial golden pollen sparks
+                let spark_r = eff_r + 3.0 + wp * 16.0;
+                let spark_a = (1.0 - wp) * 0.9;
+                for s in 0..6 {
+                    let ang = (s as f32) * (TAU / 6.0) + orig_i as f32 * 0.4;
+                    let sp = Point::new(pt.x + spark_r * ang.cos(), pt.y + spark_r * ang.sin());
+                    frame.fill(&Path::circle(sp, 1.8 * (1.0 - wp * 0.4)), Color { a: spark_a, ..honey_gold });
+                }
             }
 
             if is_awake {
                 let node_pulse = 0.5 + 0.5 * (self.phase * 3.6 + i as f32 * 1.1).sin();
-                let aura = hex_path(pt, node_r + 4.0 + node_pulse * 4.0);
+                let aura = hex_path(pt, eff_r + 4.0 + node_pulse * 4.5);
                 frame.fill(&aura, Color { a: 0.14 + 0.12 * node_pulse, ..self.success });
             }
 
-            let hex = hex_path(pt, node_r);
-            frame.fill(&hex, self.bg);
-            frame.fill(&hex, Color { a: if is_awake { 0.16 } else { 0.07 }, ..pcol });
+            let hex = hex_path(pt, eff_r);
+            frame.fill(&hex, Color { a: (0.45 + 0.55 * lc.vitality) * lc.birth_t, ..self.bg });
+            frame.fill(
+                &hex,
+                Color {
+                    a: (if is_awake { 0.18 } else { 0.08 }) * vis_alpha,
+                    ..pcol
+                },
+            );
             frame.stroke(
                 &hex,
                 Stroke {
-                    style: canvas::Style::Solid(if is_failed { self.danger } else { pcol }),
-                    width: if is_awake { 2.1 } else { 1.3 },
+                    style: canvas::Style::Solid(Color {
+                        a: vis_alpha,
+                        ..if is_failed { self.danger } else { pcol }
+                    }),
+                    width: if is_awake { 2.2 } else { 1.1 + 0.5 * lc.vitality },
                     line_join: LineJoin::Round,
                     ..Stroke::default()
                 },
             );
 
-            // Status indicator dot on top-right vertex of hex
-            let dot_pt = Point::new(pt.x + node_r * 0.68, pt.y - node_r * 0.58);
-            let dot_c = if is_awake { self.success } else { scol };
-            frame.fill(&Path::circle(dot_pt, 3.8), dot_c);
-            frame.stroke(
-                &Path::circle(dot_pt, 3.8),
-                Stroke {
-                    style: canvas::Style::Solid(self.bg),
-                    width: 1.2,
-                    ..Stroke::default()
-                },
-            );
+            // Organic hairline wax cracks when cell is withering (vitality < 0.58)
+            if lc.vitality < 0.58 {
+                let crack_strength = ((0.58 - lc.vitality) / 0.48).clamp(0.0, 1.0);
+                let crack_col = Color::from_rgba8(0x28, 0x22, 0x1A, 0.55 * crack_strength * lc.birth_t);
+                for c_idx in 0..3 {
+                    let base_a = (orig_i as f32 * 1.7 + c_idx as f32 * 2.09) % TAU;
+                    let mid_r = eff_r * (0.35 + 0.18 * crack_strength);
+                    let end_r = eff_r * (0.72 + 0.22 * crack_strength);
+                    let p_start = Point::new(pt.x + base_a.cos() * 2.0, pt.y + base_a.sin() * 2.0);
+                    let p_mid = Point::new(
+                        pt.x + (base_a + 0.22).cos() * mid_r,
+                        pt.y + (base_a + 0.22).sin() * mid_r,
+                    );
+                    let p_end = Point::new(pt.x + base_a.cos() * end_r, pt.y + base_a.sin() * end_r);
+                    let crack = Path::new(|b| {
+                        b.move_to(p_start);
+                        b.line_to(p_mid);
+                        b.line_to(p_end);
+                    });
+                    frame.stroke(
+                        &crack,
+                        Stroke {
+                            style: canvas::Style::Solid(crack_col),
+                            width: 1.0,
+                            line_cap: LineCap::Round,
+                            ..Stroke::default()
+                        },
+                    );
+                }
+            }
 
-            // Profile badge inside hex
+            // Status indicator dot on top-right vertex (fades as cell withers)
+            if lc.vitality > 0.28 {
+                let dot_pt = Point::new(pt.x + eff_r * 0.68, pt.y - eff_r * 0.58);
+                let dot_c = Color {
+                    a: vis_alpha,
+                    ..if is_awake { self.success } else { scol }
+                };
+                frame.fill(&Path::circle(dot_pt, 3.6), dot_c);
+                frame.stroke(
+                    &Path::circle(dot_pt, 3.6),
+                    Stroke {
+                        style: canvas::Style::Solid(self.bg),
+                        width: 1.2,
+                        ..Stroke::default()
+                    },
+                );
+            }
+
+            // Profile badge inside hex (fixed constant font size!)
             let prof_short = if m.profile.is_empty() || m.profile == "default" {
                 "1".to_string()
             } else {
@@ -734,7 +1163,7 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
             frame.fill_text(canvas::Text {
                 content: format!("#{prof_short}"),
                 position: pt,
-                color: pcol,
+                color: Color { a: vis_alpha, ..pcol },
                 size: iced::Pixels(if self.compact { 9.5 } else { 10.5 }),
                 font: font_semibold(),
                 align_x: Horizontal::Center.into(),
@@ -742,39 +1171,39 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
                 ..canvas::Text::default()
             });
 
-            // Agent @name label: push radially outward for dense rings to prevent overlap
-            let short_name = truncate_label(
-                &m.name,
-                if self.compact || dense { 9 } else { 13 },
-            );
-            let label_pos = if dense {
-                let vx = pt.x - center.x;
-                let vy = pt.y - center.y;
-                let dist = vx.hypot(vy).max(1.0);
-                let out = node_r + 11.0;
-                Point::new(pt.x + (vx / dist) * out, pt.y + (vy / dist) * out)
-            } else {
-                Point::new(pt.x, pt.y + node_r + 9.0)
-            };
-            frame.fill_text(canvas::Text {
-                content: format!("@{short_name}"),
-                position: label_pos,
-                color: self.text_primary,
-                size: iced::Pixels(if self.compact || dense { 8.5 } else { 10.0 }),
-                font: font_medium(),
-                align_x: Horizontal::Center.into(),
-                align_y: Vertical::Center,
-                ..canvas::Text::default()
-            });
+            // Agent @name label (fixed constant font size, fades gracefully with vitality)
+            if lc.vitality > 0.16 {
+                let short_name = truncate_label(&m.name, if self.compact || dense { 9 } else { 13 });
+                let label_pos = if dense {
+                    let vx = pt.x - center.x;
+                    let vy = pt.y - center.y;
+                    let dist = vx.hypot(vy).max(1.0);
+                    let out = eff_r + 11.0;
+                    Point::new(pt.x + (vx / dist) * out, pt.y + (vy / dist) * out)
+                } else {
+                    Point::new(pt.x, pt.y + eff_r + 9.0)
+                };
+                frame.fill_text(canvas::Text {
+                    content: format!("@{short_name}"),
+                    position: label_pos,
+                    color: Color { a: vis_alpha, ..self.text_primary },
+                    size: iced::Pixels(if self.compact || dense { 8.5 } else { 10.0 }),
+                    font: font_medium(),
+                    align_x: Horizontal::Center.into(),
+                    align_y: Vertical::Center,
+                    ..canvas::Text::default()
+                });
+            }
 
-            // Agent's own bee: awake & foraging if working, perched sleeping with fixed-size Zzz if waiting
+            // Agent's own bee: awake & foraging if working, perched sleeping if resting,
+            // and gone once the cell has deeply withered (`vitality < 0.35`)
             let bee_scale = if self.compact || dense { 0.72 } else { 0.88 };
             if is_awake {
                 let a = self.phase * 1.9 + i as f32 * 2.1;
-                let bx = pt.x + (node_r + 9.0) * a.cos();
-                let by = pt.y + (node_r + 6.5) * (a * 2.0).sin() * 0.65;
-                let dx = -(node_r + 9.0) * a.sin();
-                let dy = (node_r + 6.5) * 2.0 * (a * 2.0).cos() * 0.65;
+                let bx = pt.x + (eff_r + 9.0) * a.cos();
+                let by = pt.y + (eff_r + 6.5) * (a * 2.0).sin() * 0.65;
+                let dx = -(eff_r + 9.0) * a.sin();
+                let dy = (eff_r + 6.5) * 2.0 * (a * 2.0).cos() * 0.65;
                 draw_bee(
                     &mut frame,
                     Point::new(bx, by),
@@ -784,8 +1213,8 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
                     false,
                     false,
                 );
-            } else {
-                let sleep_pt = Point::new(pt.x - node_r * 0.72, pt.y - node_r * 0.68);
+            } else if lc.vitality >= 0.35 {
+                let sleep_pt = Point::new(pt.x - eff_r * 0.72, pt.y - eff_r * 0.68);
                 draw_bee(
                     &mut frame,
                     sleep_pt,
@@ -799,12 +1228,15 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
                 if !self.compact && !two_ring {
                     let drift = (self.phase * 0.65 + i as f32 * 0.41) % 1.0;
                     let z_col = Color {
-                        a: (1.0 - drift).clamp(0.15, 0.80),
+                        a: ((1.0 - drift) * lc.vitality).clamp(0.12, 0.80),
                         ..self.text_muted
                     };
                     frame.fill_text(canvas::Text {
                         content: if drift < 0.5 { "z".into() } else { "Zzz".into() },
-                        position: Point::new(sleep_pt.x + 8.0 + drift * 5.0, sleep_pt.y - 7.0 - drift * 9.0),
+                        position: Point::new(
+                            sleep_pt.x + 8.0 + drift * 5.0,
+                            sleep_pt.y - 7.0 - drift * 9.0,
+                        ),
                         color: z_col,
                         size: iced::Pixels(8.5),
                         font: font_medium(),
@@ -816,9 +1248,14 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
             }
         }
 
-        if focused && !self.compact {
+        if !self.compact && (focused || self.replay_cursor.is_some()) {
+            let status_txt = if self.replay_cursor.is_some() {
+                format!("Born {born_count}/{total_n} · Visible {n}")
+            } else {
+                format!("Focus {n}/{total_n} active")
+            };
             frame.fill_text(canvas::Text {
-                content: format!("Focus {n}/{total_n} active"),
+                content: status_txt,
                 position: Point::new(8.0, h - 10.0),
                 color: self.text_muted,
                 size: iced::Pixels(8.5),
@@ -829,37 +1266,46 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
             });
         }
 
-        // 6. One-shot Carrier Bees ONLY for currently in-flight messages (0.0 <= t <= 1.0)
-        for (idx, vis_from, vis_to, _edge_col, t) in active_flights {
+        // 6. One-shot Carrier Bees ONLY for currently in-flight messages (cubic ease-in-out + 5-droplet pollen wake)
+        for (idx, vis_from, vis_to, edge_col, raw_t) in active_flights {
             let p0 = vis_from.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
             let p2 = vis_to.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
             let ctrl = bezier_control_point(p0, p2, idx);
+            let t = ease_in_out_cubic(raw_t);
 
-            for step in 1..=3 {
-                let tb = (t - step as f32 * 0.045).clamp(0.0, 1.0);
+            for step in 1..=5 {
+                let tb = ease_in_out_cubic((raw_t - step as f32 * 0.042).clamp(0.0, 1.0));
                 let bp = quad_bezier(p0, ctrl, p2, tb);
-                let alpha = 0.52 - step as f32 * 0.13;
-                let r = (2.8 - step as f32 * 0.55).max(0.8);
-                frame.fill(&Path::circle(bp, r), Color { a: alpha, ..honey_gold });
+                let flutter = (self.phase * 9.0 + step as f32 * 1.4).sin() * 1.3;
+                let alpha = (0.62 - step as f32 * 0.10).max(0.08);
+                let r = (3.1 - step as f32 * 0.45).max(0.9);
+                let droplet_col = lerp_color(honey_gold, edge_col, 0.35);
+                frame.fill(
+                    &Path::circle(Point::new(bp.x, bp.y + flutter), r),
+                    Color { a: alpha, ..droplet_col },
+                );
             }
 
             let pos = quad_bezier(p0, ctrl, p2, t);
             let dir = quad_bezier_tangent(p0, ctrl, p2, t);
             let heading = dir.y.atan2(dir.x);
-            let scale = if self.compact { 0.85 } else { 1.08 };
+            let scale = if self.compact { 0.85 } else { 1.12 };
             draw_bee(&mut frame, pos, heading, self.phase + idx as f32 * 1.7, scale, false, false);
         }
 
-        // 7. Queen Bee hovering over the Central Hive Hub (with tiny golden crown!)
-        let qx = center.x + (self.phase * 1.1).cos() * 5.5;
-        let qy = center.y - hub_r * 0.42 + (self.phase * 2.2).sin() * 3.0;
-        let q_heading = (self.phase * 1.1).sin() * -0.25;
+        // 7. Queen Bee hovering in a smooth lemniscate (figure-8) over the Central Hive Hub
+        let qt = self.phase * 1.05;
+        let qx = center.x + qt.sin() * 7.5;
+        let qy = center.y - hub_r * 0.40 + (qt * 2.0).sin() * 3.2;
+        let qdx = qt.cos() * 7.5;
+        let qdy = (qt * 2.0).cos() * 6.4;
+        let q_heading = (qdy.atan2(qdx) * 0.25).clamp(-0.45, 0.45);
         draw_bee(
             &mut frame,
             Point::new(qx, qy),
             q_heading,
             self.phase * 0.9,
-            if self.compact { 0.95 } else { 1.18 },
+            if self.compact { 0.95 } else { 1.20 },
             true,
             false,
         );
@@ -1008,24 +1454,36 @@ fn draw_bee(
     });
 }
 
-fn draw_honeycomb_grid(frame: &mut canvas::Frame, w: f32, h: f32, phase: f32, border: Color) {
+fn draw_honeycomb_grid(
+    frame: &mut canvas::Frame,
+    w: f32,
+    h: f32,
+    center: Point,
+    phase: f32,
+    border: Color,
+) {
     let r = 18.0_f32;
     let dx = r * 1.5;
     let dy = r * 3.0_f32.sqrt();
     let cols = (w / dx) as i32 + 2;
     let rows = (h / dy) as i32 + 2;
-    let shimmer = 0.06 + 0.03 * (phase * 1.1).sin();
-    let stroke_col = Color {
-        r: (border.r * 0.5 + 0.96 * 0.5),
-        g: (border.g * 0.5 + 0.72 * 0.5),
-        b: (border.b * 0.5 + 0.18 * 0.5),
-        a: shimmer,
-    };
+    let base_r = border.r * 0.45 + 0.96 * 0.55;
+    let base_g = border.g * 0.45 + 0.72 * 0.55;
+    let base_b = border.b * 0.45 + 0.18 * 0.55;
 
     for col in 0..cols {
         for row in 0..rows {
             let cx = col as f32 * dx;
             let cy = row as f32 * dy + if col % 2 == 1 { dy * 0.5 } else { 0.0 };
+            let dist = (cx - center.x).hypot(cy - center.y);
+            let wave = 0.5 + 0.5 * (dist * 0.022 - phase * 1.35).sin();
+            let alpha = 0.045 + 0.055 * wave;
+            let stroke_col = Color {
+                r: base_r,
+                g: base_g,
+                b: base_b,
+                a: alpha,
+            };
             let hex = hex_path(Point::new(cx, cy), r - 1.0);
             frame.stroke(
                 &hex,
@@ -1083,21 +1541,27 @@ impl<Message> canvas::Program<Message> for SwarmTimelineCanvas<'_> {
             return vec![frame.into_geometry()];
         }
 
+        let lifecycles = compute_member_lifecycles(self.snap, self.replay_cursor);
         let label_w = 88.0_f32;
         let pad_r = 16.0_f32;
         let pad_t = 18.0_f32;
         let track_w = (w - label_w - pad_r).max(40.0);
         let max_rows = ((h - pad_t - 8.0) / 21.0).floor().max(1.0) as usize;
-        let mut sorted_members: Vec<&SwarmMember> = members.iter().collect();
-        sorted_members.sort_by(|a, b| {
-            usize::from(b.state == "working")
-                .cmp(&usize::from(a.state == "working"))
-                .then_with(|| b.last_post_seq.cmp(&a.last_post_seq))
-                .then_with(|| b.wake_count.cmp(&a.wake_count))
-                .then_with(|| a.name.cmp(&b.name))
+
+        let mut row_indices: Vec<usize> = (0..members.len())
+            .filter(|&i| self.replay_cursor.is_none() || lifecycles[i].is_born)
+            .collect();
+        row_indices.sort_by(|&a, &b| {
+            let wa = usize::from(self.replay_cursor.is_none() && members[a].state == "working");
+            let wb = usize::from(self.replay_cursor.is_none() && members[b].state == "working");
+            wb.cmp(&wa)
+                .then_with(|| lifecycles[b].vitality.total_cmp(&lifecycles[a].vitality))
+                .then_with(|| lifecycles[b].last_seen_seq.cmp(&lifecycles[a].last_seen_seq))
+                .then_with(|| members[b].wake_count.cmp(&members[a].wake_count))
+                .then_with(|| members[a].name.cmp(&members[b].name))
         });
-        sorted_members.truncate(max_rows);
-        let row_h = ((h - pad_t - 8.0) / sorted_members.len().max(1) as f32).clamp(20.0, 30.0);
+        row_indices.truncate(max_rows);
+        let row_h = ((h - pad_t - 8.0) / row_indices.len().max(1) as f32).clamp(20.0, 30.0);
 
         let max_seq = self
             .snap
@@ -1105,12 +1569,18 @@ impl<Message> canvas::Program<Message> for SwarmTimelineCanvas<'_> {
             .max(self.snap.messages.last().map(|m| m.seq).unwrap_or(1))
             .max(1) as f32;
 
-        // Vertical grid ticks (#1, mid, #head)
-        for (frac, label) in [
-            (0.0_f32, "#1".to_string()),
-            (0.5_f32, format!("#{}", ((max_seq * 0.5).round() as usize).max(1))),
-            (1.0_f32, format!("#{}", max_seq as usize)),
-        ] {
+        // Vertical grid ticks (#1, 25%, 50%, 75%, #head for wider canvases)
+        let tick_fracs: &[f32] = if track_w >= 260.0 {
+            &[0.0, 0.25, 0.5, 0.75, 1.0]
+        } else {
+            &[0.0, 0.5, 1.0]
+        };
+        for &frac in tick_fracs {
+            let seq_num = if frac <= 0.001 {
+                1usize
+            } else {
+                ((max_seq * frac).round() as usize).max(1)
+            };
             let x = label_w + frac * track_w;
             let line = Path::line(Point::new(x, pad_t - 2.0), Point::new(x, h - 6.0));
             frame.stroke(
@@ -1122,7 +1592,7 @@ impl<Message> canvas::Program<Message> for SwarmTimelineCanvas<'_> {
                 },
             );
             frame.fill_text(canvas::Text {
-                content: label,
+                content: format!("#{seq_num}"),
                 position: Point::new(x, 8.0),
                 color: self.text_muted,
                 size: iced::Pixels(9.0),
@@ -1133,18 +1603,23 @@ impl<Message> canvas::Program<Message> for SwarmTimelineCanvas<'_> {
         }
 
         let honey_gold = Color::from_rgb8(0xF5, 0xB8, 0x2E);
+        let clip_seq = self.replay_cursor.map(|c| c + 0.1).unwrap_or(max_seq + 1.0);
 
-        for (i, m) in sorted_members.into_iter().enumerate() {
-            let cy = pad_t + i as f32 * row_h + row_h * 0.5;
-            let pcol = profile_color(&m.profile);
+        for (row_i, &orig_i) in row_indices.iter().enumerate() {
+            let m = &members[orig_i];
+            let lc = lifecycles[orig_i];
+            let cy = pad_t + row_i as f32 * row_h + row_h * 0.5;
+            let raw_pcol = profile_color(&m.profile);
+            let pcol = lerp_color(WITHERED_WAX, raw_pcol, lc.vitality.powf(0.75));
             let scol = state_color(&m.state, self.accent, self.success, self.danger, self.text_muted);
+            let row_alpha = 0.38 + 0.62 * lc.vitality;
 
             // Profile color dot + @name
-            frame.fill(&Path::circle(Point::new(10.0, cy), 3.4), pcol);
+            frame.fill(&Path::circle(Point::new(10.0, cy), 3.4), Color { a: row_alpha, ..pcol });
             frame.fill_text(canvas::Text {
                 content: format!("@{}", truncate_label(&m.name, 9)),
                 position: Point::new(18.0, cy),
-                color: self.text_primary,
+                color: Color { a: row_alpha, ..self.text_primary },
                 size: iced::Pixels(10.0),
                 font: font_medium(),
                 align_x: Horizontal::Left.into(),
@@ -1157,63 +1632,54 @@ impl<Message> canvas::Program<Message> for SwarmTimelineCanvas<'_> {
             frame.stroke(
                 &rail,
                 Stroke {
-                    style: canvas::Style::Solid(Color { a: 0.28, ..self.border }),
+                    style: canvas::Style::Solid(Color { a: 0.25 * row_alpha, ..self.border }),
                     width: 2.0,
                     line_cap: LineCap::Round,
                     ..Stroke::default()
                 },
             );
 
-            // Active span bar from first message/mention to last activity
-            let mut min_seq: Option<usize> = None;
-            let mut max_agent_seq: Option<usize> = None;
-            let lname = m.name.to_lowercase();
-
-            for msg in &self.snap.messages {
-                let is_author = msg.author.to_lowercase() == lname;
-                let is_mentioned = msg.mentions.iter().any(|t| t.to_lowercase() == lname);
-                if is_author || is_mentioned {
-                    min_seq = Some(min_seq.map_or(msg.seq, |cur| cur.min(msg.seq)));
-                    max_agent_seq = Some(max_agent_seq.map_or(msg.seq, |cur| cur.max(msg.seq)));
-                }
-            }
-
-            if let (Some(s0), Some(s1)) = (min_seq, max_agent_seq) {
+            // Active span bar from first message/mention to last visible activity
+            if let (Some(s0), Some(s1)) = (lc.first_seen_seq, lc.last_seen_seq) {
                 let x0 = label_w + ((s0.saturating_sub(1) as f32) / max_seq).clamp(0.0, 1.0) * track_w;
                 let x1 = if m.state == "working" && self.replay_cursor.is_none() {
                     label_w + track_w
                 } else {
                     label_w + ((s1 as f32) / max_seq).clamp(0.0, 1.0) * track_w
                 };
-                let bar_w = (x1 - x0).max(6.0);
+                let bar_w = (x1 - x0).max(5.0);
                 frame.fill_rectangle(
                     Point::new(x0, cy - 3.5),
                     Size::new(bar_w, 7.0),
-                    Color { a: 0.35, ..pcol },
+                    Color { a: 0.36 * row_alpha, ..pcol },
                 );
             }
 
-            // Plot message circles and mention/wake diamonds
+            // Plot message circles and mention/wake diamonds (clipped to replay_cursor)
+            let lname = m.name.to_lowercase();
             for msg in &self.snap.messages {
+                if (msg.seq as f32) > clip_seq {
+                    break;
+                }
                 let x = label_w + ((msg.seq as f32) / max_seq).clamp(0.0, 1.0) * track_w;
                 if msg.author.to_lowercase() == lname {
-                    frame.fill(&Path::circle(Point::new(x, cy), 4.0), pcol);
+                    frame.fill(&Path::circle(Point::new(x, cy), 3.8), Color { a: row_alpha, ..pcol });
                 } else if msg.mentions.iter().any(|t| t.to_lowercase() == lname) {
                     let diamond = Path::new(|b| {
-                        let r = 3.8;
+                        let r = 3.5;
                         b.move_to(Point::new(x, cy - r));
                         b.line_to(Point::new(x + r, cy));
                         b.line_to(Point::new(x, cy + r));
                         b.line_to(Point::new(x - r, cy));
                         b.close();
                     });
-                    frame.fill(&diamond, honey_gold);
+                    frame.fill(&diamond, Color { a: row_alpha, ..honey_gold });
                 }
             }
 
             // Pulsing live tip if working
             if m.state == "working" && self.replay_cursor.is_none() {
-                let pulse = 0.5 + 0.5 * (self.phase * 4.0 + i as f32).sin();
+                let pulse = 0.5 + 0.5 * (self.phase * 4.0 + row_i as f32).sin();
                 frame.fill(
                     &Path::circle(Point::new(label_w + track_w, cy), 3.0 + pulse * 2.0),
                     Color { a: 0.5 + 0.4 * pulse, ..scol },
@@ -1231,7 +1697,7 @@ impl<Message> canvas::Program<Message> for SwarmTimelineCanvas<'_> {
         frame.stroke(
             &playhead,
             Stroke {
-                style: canvas::Style::Solid(Color { a: 0.78, ..honey_gold }),
+                style: canvas::Style::Solid(Color { a: 0.82, ..honey_gold }),
                 width: if self.replay_cursor.is_some() { 1.8 } else { 1.2 },
                 ..Stroke::default()
             },
@@ -1334,5 +1800,47 @@ mod tests {
         assert_ne!(c1, c2);
         assert_ne!(c2, c3);
         assert_ne!(c3, c4);
+    }
+
+    #[test]
+    fn lifecycle_enforces_chronological_birth_in_replay() {
+        let snap = build_demo_snapshot(1.0);
+        // At cursor = 0.5: seq 1 has queen-1, coder-3, backend-3; qa-4 is first seen at seq 3, reviewer-2 at seq 4.
+        let lc_early = compute_member_lifecycles(&snap, Some(0.5));
+        assert!(lc_early[0].is_born, "queen-1 should be born at seq 0.5");
+        assert!(lc_early[1].is_born, "coder-3 should be born at seq 0.5");
+        assert!(lc_early[2].is_born, "backend-3 should be born at seq 0.5");
+        assert!(!lc_early[3].is_born, "qa-4 must NOT be born before seq 3");
+        assert!(!lc_early[4].is_born, "reviewer-2 must NOT be born before seq 4");
+
+        // At cursor = 4.0: everyone is born.
+        let lc_mid = compute_member_lifecycles(&snap, Some(4.0));
+        assert!(lc_mid.iter().all(|l| l.is_born));
+    }
+
+    #[test]
+    fn lifecycle_withers_inactive_agents_over_long_swarm() {
+        let mut snap = build_demo_snapshot(1.0);
+        snap.head_seq = 120;
+        // Make reviewer-2 last active at seq 5 while queen-1 posts at seq 120.
+        snap.messages.push(SwarmBoardMessage {
+            seq: 120,
+            author: "queen-1".into(),
+            profile: "default".into(),
+            channel: "main".into(),
+            text: "Late milestone".into(),
+            mentions: vec!["coder-3".into()],
+            ..Default::default()
+        });
+        snap.members[0].state = "working".into();
+        snap.members[4].state = "waiting".into();
+
+        let lc = compute_member_lifecycles(&snap, None);
+        assert!(lc[0].vitality > 0.95, "active queen-1 should be vibrant");
+        assert!(
+            lc[4].vitality < 0.25,
+            "reviewer-2 idle for 115 msgs should wither (got {})",
+            lc[4].vitality
+        );
     }
 }
