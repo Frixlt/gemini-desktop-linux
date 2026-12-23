@@ -20,10 +20,10 @@ const (
 	// (including the primary/coordinator session when running on the same profile).
 	MaxParallelPerProfile = 15
 
-	DefaultMaxMessages      = 2000
+	DefaultMaxMessages      = 0 // 0 = unlimited
 	DefaultMaxWakesPerAgent = 8
-	DefaultReadLimit        = 2000
-	MaxReadLimit            = 5000
+	DefaultReadLimit        = 0 // 0 = unlimited
+	MaxReadLimit            = 0 // 0 = unlimited
 	staleWorkingTTL         = 30 * time.Minute
 )
 
@@ -485,9 +485,7 @@ func (s *Store) Post(swarmID, author, profile, channel, text string) (*BoardMess
 		if err != nil {
 			return err
 		}
-		if len(msgs) >= plan.MaxMessages {
-			return fmt.Errorf("%w (%d)", ErrMessageLimit, plan.MaxMessages)
-		}
+		// Board message count is unlimited (no hard message cap).
 		nextSeq := int64(1)
 		if len(msgs) > 0 {
 			nextSeq = msgs[len(msgs)-1].Seq + 1
@@ -563,10 +561,7 @@ func memberHasChannel(m Member, ch string) bool {
 // Read fetches messages with seq > since, filtered by channel (or the reader's subscribed channels).
 func (s *Store) Read(swarmID, readerAgent string, since int64, channel string, limit int) ([]BoardMessage, int64, error) {
 	if limit <= 0 {
-		limit = DefaultReadLimit
-	}
-	if limit > MaxReadLimit {
-		limit = MaxReadLimit
+		limit = 0 // unlimited
 	}
 	reader := strings.ToLower(SanitizeID(readerAgent))
 	filterCh := ""
@@ -616,7 +611,7 @@ func (s *Store) Read(swarmID, readerAgent string, since int64, channel string, l
 			}
 			out = append(out, m)
 			maxSeen = m.Seq
-			if len(out) >= limit {
+			if limit > 0 && len(out) >= limit {
 				break
 			}
 		}

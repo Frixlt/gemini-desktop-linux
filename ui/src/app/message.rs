@@ -440,6 +440,7 @@ pub(crate) enum Message {
     },
     SetSwarmTab(crate::swarm_panel::SwarmTab),
     ToggleSwarmDemo,
+    ToggleSwarmHiveShowAll,
     ToggleSwarmReplay,
     ExitSwarmReplay,
     SeekSwarmReplay(f32),

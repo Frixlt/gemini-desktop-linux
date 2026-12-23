@@ -64,9 +64,9 @@ func (s *Server) handleGetSwarmSnapshot(w http.ResponseWriter, r *http.Request) 
 			since = v
 		}
 	}
-	limit := 2000
+	limit := 0
 	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
-		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
+		if v, err := strconv.Atoi(raw); err == nil && v >= 0 {
 			limit = v
 		}
 	}

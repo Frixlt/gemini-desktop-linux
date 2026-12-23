@@ -228,7 +228,7 @@ pub async fn list_swarms() -> Result<SwarmListResponse, String> {
 }
 
 pub async fn get_swarm_snapshot(swarm_id: String) -> Result<SwarmSnapshot, String> {
-    let path = format!("/v1/swarms/{}?since=0&limit=5000", url_encode_query(&swarm_id));
+    let path = format!("/v1/swarms/{}?since=0&limit=0", url_encode_query(&swarm_id));
     request_json("GET", &path, None).await
 }
 

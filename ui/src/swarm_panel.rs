@@ -35,6 +35,7 @@ pub struct SwarmPanelState {
     pub open: bool,
     pub active_tab: SwarmTab,
     pub demo_mode: bool,
+    pub hive_show_all: bool,
     pub anim_phase: f32,
     pub replay_active: bool,
     pub replay_playing: bool,
@@ -480,6 +481,7 @@ impl App {
                 success,
                 danger,
                 compact: false,
+                show_all_members: self.swarm.hive_show_all,
             })
             .width(Fill)
             .height(Length::Fixed(288.0)),
@@ -985,6 +987,38 @@ impl App {
             );
         }
 
+        let total_members = if self.swarm.demo_mode {
+            5
+        } else {
+            self.swarm.snapshot.as_ref().map(|s| s.members.len()).unwrap_or(0)
+        };
+        if total_members > 14 {
+            let show_all = self.swarm.hive_show_all;
+            let lbl = if show_all {
+                format!("All {total_members}")
+            } else {
+                format!("Focus 14/{total_members}")
+            };
+            controls = controls.push(
+                button(
+                    text(lbl)
+                        .size(10.5)
+                        .font(font_medium())
+                        .color(if show_all { text_secondary } else { accent }),
+                )
+                .on_press(Message::ToggleSwarmHiveShowAll)
+                .padding([4, 7])
+                .style(move |_, status| {
+                    ghost_btn_style(
+                        status,
+                        bg_hover,
+                        if show_all { text_secondary } else { accent },
+                        7.0,
+                    )
+                }),
+            );
+        }
+
         controls = controls.push(space::horizontal());
 
         if let Some(ref p) = self.swarm.last_export_path {
@@ -1185,6 +1219,7 @@ impl App {
                     success,
                     danger,
                     compact: true,
+                    show_all_members: false,
                 })
                 .width(Fill)
                 .height(Length::Fixed(158.0)),
@@ -1807,6 +1842,7 @@ impl<Message> canvas::Program<Message> for OwnedSwarmHiveCanvas {
             success: self.success,
             danger: self.danger,
             compact: self.compact,
+            show_all_members: true,
         };
         <SwarmHiveCanvas<'_> as canvas::Program<Message>>::draw(
             &prog, state, renderer, theme, bounds, cursor,

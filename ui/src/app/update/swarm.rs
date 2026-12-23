@@ -99,6 +99,10 @@ impl App {
                 }
                 Ok(Task::none())
             }
+            Message::ToggleSwarmHiveShowAll => {
+                self.swarm.hive_show_all = !self.swarm.hive_show_all;
+                Ok(Task::none())
+            }
             Message::ToggleSwarmReplay => {
                 let max_seq = self.swarm.active_max_seq();
                 if !self.swarm.replay_active {

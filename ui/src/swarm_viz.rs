@@ -323,6 +323,7 @@ pub struct SwarmHiveCanvas<'a> {
     pub success: Color,
     pub danger: Color,
     pub compact: bool,
+    pub show_all_members: bool,
 }
 
 impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
@@ -348,41 +349,106 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
         let honey_gold = Color::from_rgb8(0xF5, 0xB8, 0x2E);
         let honey_glow = Color::from_rgba8(0xF5, 0xB8, 0x2E, 0.16);
 
-        // 2. Compute agent hexagon positions on an elliptical orbit around the central Hive Hub
-        let members: &[SwarmMember] = self.snap.map(|s| s.members.as_slice()).unwrap_or(&[]);
-        let n = members.len();
+        // 2. Select visible agents (Focus top 14 active/recent by default when > 14 agents;
+        //    or 2-ring concentric layout in All mode so 50-100+ agents stay readable).
+        let all_members: &[SwarmMember] = self.snap.map(|s| s.members.as_slice()).unwrap_or(&[]);
+        let total_n = all_members.len();
+        let ref_seq = self
+            .replay_cursor
+            .map(|c| c.ceil() as usize)
+            .unwrap_or_else(|| self.snap.map(|s| s.head_seq).unwrap_or(1))
+            .max(1);
+
+        let edges = self.snap.map(extract_edges).unwrap_or_default();
+        let mut member_recent_seq = vec![0usize; total_n];
+        for (i, m) in all_members.iter().enumerate() {
+            member_recent_seq[i] = m.last_post_seq;
+        }
+        for edge in &edges {
+            if edge.seq <= ref_seq {
+                if let Some(fi) = edge.from_idx {
+                    member_recent_seq[fi] = member_recent_seq[fi].max(edge.seq);
+                }
+                if let Some(ti) = edge.to_idx {
+                    member_recent_seq[ti] = member_recent_seq[ti].max(edge.seq);
+                }
+            }
+        }
+
+        let mut ranked: Vec<usize> = (0..total_n).collect();
+        ranked.sort_by(|&a, &b| {
+            let ma = &all_members[a];
+            let mb = &all_members[b];
+            let wa = usize::from(ma.state == "working");
+            let wb = usize::from(mb.state == "working");
+            wb.cmp(&wa)
+                .then_with(|| member_recent_seq[b].cmp(&member_recent_seq[a]))
+                .then_with(|| mb.wake_count.cmp(&ma.wake_count))
+                .then_with(|| ma.name.cmp(&mb.name))
+        });
+
+        let focus_cap = if self.compact { 10 } else { 14 };
+        let focused = !self.show_all_members && total_n > focus_cap;
+        let visible_indices: Vec<usize> = if focused {
+            ranked.into_iter().take(focus_cap).collect()
+        } else {
+            ranked
+        };
+        let n = visible_indices.len();
+        let mut orig_to_vis: HashMap<usize, usize> = HashMap::with_capacity(n);
+        for (vis_i, &orig_i) in visible_indices.iter().enumerate() {
+            orig_to_vis.insert(orig_i, vis_i);
+        }
+
+        let two_ring = n > 14;
+        let inner_count = if two_ring { 12.min(n) } else { n };
+        let outer_count = n.saturating_sub(inner_count);
         let dense = n > 10;
         let hub_r = if self.compact {
-            20.0
+            19.0
+        } else if two_ring {
+            21.0
         } else if dense {
             22.0
         } else {
             26.0
         };
         let node_r = if self.compact {
-            16.0
+            15.0
+        } else if two_ring {
+            14.5
         } else if dense {
-            15.5
+            16.0
         } else {
             21.0
         };
-        let orbit_rx = (w * if dense { 0.37 } else { 0.34 }).max(hub_r + node_r + 18.0);
-        let orbit_ry = (h * if dense { 0.37 } else { 0.34 }).max(hub_r + node_r + 14.0);
+        let orbit_rx = (w * if two_ring { 0.28 } else if dense { 0.36 } else { 0.34 })
+            .max(hub_r + node_r + 16.0);
+        let orbit_ry = (h * if two_ring { 0.27 } else if dense { 0.36 } else { 0.34 })
+            .max(hub_r + node_r + 12.0);
+        let outer_rx = (w * 0.44).max(orbit_rx + 26.0);
+        let outer_ry = (h * 0.43).max(orbit_ry + 24.0);
 
         let mut node_pts = Vec::with_capacity(n);
+        let mut is_outer_ring = Vec::with_capacity(n);
         for i in 0..n {
-            let angle = -PI * 0.5 + TAU * (i as f32) / (n as f32);
-            let stagger = if dense {
-                if i % 2 == 0 { 1.04 } else { 0.90 }
+            if i < inner_count {
+                let angle = -PI * 0.5 + TAU * (i as f32) / (inner_count.max(1) as f32);
+                let x = center.x + orbit_rx * angle.cos();
+                let y = center.y + orbit_ry * angle.sin();
+                node_pts.push(Point::new(x, y));
+                is_outer_ring.push(false);
             } else {
-                1.0
-            };
-            let x = center.x + orbit_rx * stagger * angle.cos();
-            let y = center.y + orbit_ry * stagger * angle.sin();
-            node_pts.push(Point::new(x, y));
+                let oi = i - inner_count;
+                let angle = -PI * 0.5 + TAU * (oi as f32) / (outer_count.max(1) as f32);
+                let x = center.x + outer_rx * angle.cos();
+                let y = center.y + outer_ry * angle.sin();
+                node_pts.push(Point::new(x, y));
+                is_outer_ring.push(true);
+            }
         }
 
-        // Subtle orbital guide ring
+        // Subtle orbital guide ring(s)
         if n > 0 {
             let orbit_ring = ellipse_path(center.x, center.y, orbit_rx, orbit_ry);
             frame.stroke(
@@ -393,22 +459,46 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
                     ..Stroke::default()
                 },
             );
+            if outer_count > 0 {
+                let outer_ring = ellipse_path(center.x, center.y, outer_rx, outer_ry);
+                frame.stroke(
+                    &outer_ring,
+                    Stroke {
+                        style: canvas::Style::Solid(Color { a: 0.14, ..self.border }),
+                        width: 1.0,
+                        ..Stroke::default()
+                    },
+                );
+            }
         }
 
-        // 3. Evaluate edges, aggregate historical links (past connections stay visible!),
+        // 3. Evaluate edges mapped to visible nodes, aggregate top-24 historical links,
         //    and determine one-shot flight progress (NO infinite loop!).
-        let edges = self.snap.map(extract_edges).unwrap_or_default();
-        let mut active_flights: Vec<(usize, &SwarmEdge, f32)> = Vec::new();
+        type ActiveFlight = (usize, Option<usize>, Option<usize>, Color, f32);
+        let mut active_flights: Vec<ActiveFlight> = Vec::new();
         let mut replay_awake = vec![false; n];
         let mut node_wake_progress = vec![0.0_f32; n];
-        // Map (from_idx, to_idx) -> (count, latest_seq, profile_color, curve_idx)
         type EdgeKey = (Option<usize>, Option<usize>);
         type EdgeStats = (usize, usize, Color, usize);
         let mut past_edges: HashMap<EdgeKey, EdgeStats> = HashMap::new();
 
         for (idx, edge) in edges.iter().enumerate() {
-            let p0 = edge.from_idx.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
-            let p2 = edge.to_idx.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
+            let vis_from = match edge.from_idx {
+                Some(fi) => match orig_to_vis.get(&fi).copied() {
+                    Some(v) => Some(v),
+                    None => continue,
+                },
+                None => None,
+            };
+            let vis_to = match edge.to_idx {
+                Some(ti) => match orig_to_vis.get(&ti).copied() {
+                    Some(v) => Some(v),
+                    None => continue,
+                },
+                None => None,
+            };
+            let p0 = vis_from.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
+            let p2 = vis_to.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
             if (p0.x - p2.x).hypot(p0.y - p2.y) < 4.0 {
                 continue;
             }
@@ -416,12 +506,12 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
             let flight_t: Option<f32> = if let Some(rc) = self.replay_cursor {
                 let raw = rc - (edge.seq as f32 - 1.0);
                 if raw < 0.0 {
-                    continue; // Not yet happened in replay
+                    continue;
                 }
-                if let Some(fi) = edge.from_idx && raw <= 1.35 {
+                if let Some(fi) = vis_from && raw <= 1.35 {
                     replay_awake[fi] = true;
                 }
-                if let Some(ti) = edge.to_idx && (0.85..=2.2).contains(&raw) {
+                if let Some(ti) = vis_to && (0.85..=2.2).contains(&raw) {
                     replay_awake[ti] = true;
                     if raw <= 1.5 {
                         node_wake_progress[ti] = ((raw - 0.85) / 0.65).clamp(0.0, 1.0);
@@ -436,14 +526,14 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
 
             let is_flying = flight_t.is_some_and(|t| (0.0..=1.0).contains(&t));
             let is_arriving = flight_t.is_some_and(|t| t > 1.0 && t <= 1.45);
-            if is_arriving && let Some(ti) = edge.to_idx {
+            if is_arriving && let Some(ti) = vis_to {
                 let wp = ((flight_t.unwrap_or(1.0) - 1.0) / 0.45).clamp(0.0, 1.0);
                 node_wake_progress[ti] = node_wake_progress[ti].max(wp);
             }
 
             let edge_col = profile_color(&edge.profile);
             let entry = past_edges
-                .entry((edge.from_idx, edge.to_idx))
+                .entry((vis_from, vis_to))
                 .or_insert((0, edge.seq, edge_col, idx));
             entry.0 += 1;
             if edge.seq >= entry.1 {
@@ -452,34 +542,31 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
             }
 
             if is_flying && let Some(t) = flight_t {
-                active_flights.push((idx, edge, t));
+                active_flights.push((idx, vis_from, vis_to, edge_col, t));
             }
         }
 
-        // Draw aggregated past connections so history stays clearly legible in both Live and Replay
-        let ref_seq = self
-            .replay_cursor
-            .map(|c| c.ceil() as usize)
-            .unwrap_or_else(|| self.snap.map(|s| s.head_seq).unwrap_or(1))
-            .max(1);
-        for ((from_idx, to_idx), (count, last_seq, edge_col, curve_idx)) in &past_edges {
+        // Draw top-24 aggregated past connections (by recency & traffic) so dense swarms stay legible
+        let mut sorted_past: Vec<_> = past_edges.into_iter().collect();
+        sorted_past.sort_by(|a, b| b.1.1.cmp(&a.1.1).then_with(|| b.1.0.cmp(&a.1.0)));
+        for ((from_idx, to_idx), (count, last_seq, edge_col, curve_idx)) in sorted_past.into_iter().take(24) {
             let p0 = from_idx.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
             let p2 = to_idx.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
-            let ctrl = bezier_control_point(p0, p2, *curve_idx);
+            let ctrl = bezier_control_point(p0, p2, curve_idx);
             let arc = Path::new(|b| {
                 b.move_to(p0);
                 b.quadratic_curve_to(ctrl, p2);
             });
-            let age = ref_seq.saturating_sub(*last_seq) as f32;
+            let age = ref_seq.saturating_sub(last_seq) as f32;
             let recency = (1.0 - (age / 40.0).min(0.65)).clamp(0.35, 1.0);
-            let freq_boost = ((*count as f32).ln_1p() * 0.14).min(0.28);
-            let alpha = (0.24 * recency + freq_boost).clamp(0.20, 0.58);
-            let width = ((if self.compact { 1.1 } else { 1.3 }) + (*count as f32).ln_1p() * 0.45)
-                .min(if self.compact { 2.2 } else { 3.0 });
+            let freq_boost = ((count as f32).ln_1p() * 0.11).min(0.22);
+            let alpha = (0.18 * recency + freq_boost).clamp(0.15, 0.44);
+            let width = ((if self.compact { 1.0 } else { 1.2 }) + (count as f32).ln_1p() * 0.35)
+                .min(if self.compact { 2.0 } else { 2.5 });
             frame.stroke(
                 &arc,
                 Stroke {
-                    style: canvas::Style::Solid(Color { a: alpha, ..*edge_col }),
+                    style: canvas::Style::Solid(Color { a: alpha, ..edge_col }),
                     width,
                     line_cap: LineCap::Round,
                     ..Stroke::default()
@@ -488,11 +575,10 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
         }
 
         // Highlight currently in-flight arcs on top of historical links
-        for (idx, edge, _t) in &active_flights {
-            let p0 = edge.from_idx.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
-            let p2 = edge.to_idx.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
+        for (idx, vis_from, vis_to, edge_col, _t) in &active_flights {
+            let p0 = vis_from.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
+            let p2 = vis_to.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
             let ctrl = bezier_control_point(p0, p2, *idx);
-            let edge_col = profile_color(&edge.profile);
             let arc = Path::new(|b| {
                 b.move_to(p0);
                 b.quadratic_curve_to(ctrl, p2);
@@ -500,7 +586,7 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
             frame.stroke(
                 &arc,
                 Stroke {
-                    style: canvas::Style::Solid(Color { a: 0.78, ..edge_col }),
+                    style: canvas::Style::Solid(Color { a: 0.78, ..*edge_col }),
                     width: if self.compact { 2.0 } else { 2.6 },
                     line_cap: LineCap::Round,
                     ..Stroke::default()
@@ -508,15 +594,16 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
             );
         }
 
-        // Also incorporate explicit live wake_bursts (e.g. state transition waiting -> working)
+        // Also incorporate explicit live wake_bursts
         if self.replay_cursor.is_none()
             && let Some(bursts) = self.wake_bursts
         {
-            for (i, m) in members.iter().enumerate() {
+            for (vis_i, &orig_i) in visible_indices.iter().enumerate() {
+                let m = &all_members[orig_i];
                 if let Some(start) = bursts.get(&m.name.to_lowercase()) {
                     let dt = self.phase - *start;
                     if (0.0..=1.2).contains(&dt) {
-                        node_wake_progress[i] = node_wake_progress[i].max(dt / 1.2);
+                        node_wake_progress[vis_i] = node_wake_progress[vis_i].max(dt / 1.2);
                     }
                 }
             }
@@ -559,8 +646,10 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
         });
 
         // 5. Agent Hexagon Nodes + Wake Ripples + Awake/Sleeping Bees
-        for (i, m) in members.iter().enumerate() {
+        for (i, &orig_i) in visible_indices.iter().enumerate() {
+            let m = &all_members[orig_i];
             let pt = node_pts[i];
+            let outer = is_outer_ring[i];
             let pcol = profile_color(&m.profile);
             let scol = state_color(&m.state, self.accent, self.success, self.danger, self.text_muted);
             let is_awake = if self.replay_cursor.is_some() {
@@ -569,6 +658,26 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
                 m.state == "working"
             };
             let is_failed = m.state == "failed" || m.state == "error";
+
+            if outer {
+                // Compact mini-hex for quiet/idle outer-ring agents (zero label/Zzz clutter)
+                let mini_r = 6.5;
+                let hex = hex_path(pt, mini_r);
+                frame.fill(&hex, self.bg);
+                frame.fill(&hex, Color { a: if is_awake { 0.35 } else { 0.14 }, ..pcol });
+                frame.stroke(
+                    &hex,
+                    Stroke {
+                        style: canvas::Style::Solid(if is_failed { self.danger } else { pcol }),
+                        width: if is_awake { 1.6 } else { 1.0 },
+                        line_join: LineJoin::Round,
+                        ..Stroke::default()
+                    },
+                );
+                let dot_c = if is_awake { self.success } else { scol };
+                frame.fill(&Path::circle(pt, 2.2), dot_c);
+                continue;
+            }
 
             // Expanding golden wake ripple when bee wakes up or receives a message
             let wp = node_wake_progress[i];
@@ -626,7 +735,7 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
                 content: format!("#{prof_short}"),
                 position: pt,
                 color: pcol,
-                size: iced::Pixels(if self.compact { 9.5 } else { 11.0 }),
+                size: iced::Pixels(if self.compact { 9.5 } else { 10.5 }),
                 font: font_semibold(),
                 align_x: Horizontal::Center.into(),
                 align_y: Vertical::Center,
@@ -636,13 +745,7 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
             // Agent @name label: push radially outward for dense rings to prevent overlap
             let short_name = truncate_label(
                 &m.name,
-                if self.compact {
-                    9
-                } else if dense {
-                    10
-                } else {
-                    13
-                },
+                if self.compact || dense { 9 } else { 13 },
             );
             let label_pos = if dense {
                 let vx = pt.x - center.x;
@@ -657,27 +760,21 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
                 content: format!("@{short_name}"),
                 position: label_pos,
                 color: self.text_primary,
-                size: iced::Pixels(if self.compact {
-                    8.5
-                } else if dense {
-                    8.8
-                } else {
-                    10.0
-                }),
+                size: iced::Pixels(if self.compact || dense { 8.5 } else { 10.0 }),
                 font: font_medium(),
                 align_x: Horizontal::Center.into(),
                 align_y: Vertical::Center,
                 ..canvas::Text::default()
             });
 
-            // Agent's own bee: awake & foraging if working, perched sleeping with Zzz if waiting/idle!
-            let bee_scale = if self.compact { 0.72 } else { 0.88 };
+            // Agent's own bee: awake & foraging if working, perched sleeping with fixed-size Zzz if waiting
+            let bee_scale = if self.compact || dense { 0.72 } else { 0.88 };
             if is_awake {
                 let a = self.phase * 1.9 + i as f32 * 2.1;
-                let bx = pt.x + (node_r + 10.0) * a.cos();
-                let by = pt.y + (node_r + 7.0) * (a * 2.0).sin() * 0.65;
-                let dx = -(node_r + 10.0) * a.sin();
-                let dy = (node_r + 7.0) * 2.0 * (a * 2.0).cos() * 0.65;
+                let bx = pt.x + (node_r + 9.0) * a.cos();
+                let by = pt.y + (node_r + 6.5) * (a * 2.0).sin() * 0.65;
+                let dx = -(node_r + 9.0) * a.sin();
+                let dy = (node_r + 6.5) * 2.0 * (a * 2.0).cos() * 0.65;
                 draw_bee(
                     &mut frame,
                     Point::new(bx, by),
@@ -688,28 +785,28 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
                     false,
                 );
             } else {
-                // Perched sleeping bee on top-left edge of hexagon with floating Zzz
                 let sleep_pt = Point::new(pt.x - node_r * 0.72, pt.y - node_r * 0.68);
                 draw_bee(
                     &mut frame,
                     sleep_pt,
                     -0.2,
                     self.phase + i as f32 * 1.3,
-                    bee_scale * 0.92,
+                    bee_scale * 0.90,
                     false,
                     true,
                 );
-                if !self.compact {
+                // Fixed constant font size (8.5px) so glyphon's GPU glyph atlas never overflows!
+                if !self.compact && !two_ring {
                     let drift = (self.phase * 0.65 + i as f32 * 0.41) % 1.0;
                     let z_col = Color {
-                        a: (1.0 - drift).clamp(0.15, 0.82),
+                        a: (1.0 - drift).clamp(0.15, 0.80),
                         ..self.text_muted
                     };
                     frame.fill_text(canvas::Text {
                         content: if drift < 0.5 { "z".into() } else { "Zzz".into() },
-                        position: Point::new(sleep_pt.x + 8.0 + drift * 5.0, sleep_pt.y - 7.0 - drift * 10.0),
+                        position: Point::new(sleep_pt.x + 8.0 + drift * 5.0, sleep_pt.y - 7.0 - drift * 9.0),
                         color: z_col,
-                        size: iced::Pixels(8.0 + drift * 2.0),
+                        size: iced::Pixels(8.5),
                         font: font_medium(),
                         align_x: Horizontal::Left.into(),
                         align_y: Vertical::Center,
@@ -719,10 +816,23 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
             }
         }
 
+        if focused && !self.compact {
+            frame.fill_text(canvas::Text {
+                content: format!("Focus {n}/{total_n} active"),
+                position: Point::new(8.0, h - 10.0),
+                color: self.text_muted,
+                size: iced::Pixels(8.5),
+                font: font_medium(),
+                align_x: Horizontal::Left.into(),
+                align_y: Vertical::Center,
+                ..canvas::Text::default()
+            });
+        }
+
         // 6. One-shot Carrier Bees ONLY for currently in-flight messages (0.0 <= t <= 1.0)
-        for (idx, edge, t) in active_flights {
-            let p0 = edge.from_idx.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
-            let p2 = edge.to_idx.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
+        for (idx, vis_from, vis_to, _edge_col, t) in active_flights {
+            let p0 = vis_from.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
+            let p2 = vis_to.and_then(|i| node_pts.get(i).copied()).unwrap_or(center);
             let ctrl = bezier_control_point(p0, p2, idx);
 
             for step in 1..=3 {
@@ -977,7 +1087,17 @@ impl<Message> canvas::Program<Message> for SwarmTimelineCanvas<'_> {
         let pad_r = 16.0_f32;
         let pad_t = 18.0_f32;
         let track_w = (w - label_w - pad_r).max(40.0);
-        let row_h = ((h - pad_t - 8.0) / members.len() as f32).clamp(20.0, 30.0);
+        let max_rows = ((h - pad_t - 8.0) / 21.0).floor().max(1.0) as usize;
+        let mut sorted_members: Vec<&SwarmMember> = members.iter().collect();
+        sorted_members.sort_by(|a, b| {
+            usize::from(b.state == "working")
+                .cmp(&usize::from(a.state == "working"))
+                .then_with(|| b.last_post_seq.cmp(&a.last_post_seq))
+                .then_with(|| b.wake_count.cmp(&a.wake_count))
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        sorted_members.truncate(max_rows);
+        let row_h = ((h - pad_t - 8.0) / sorted_members.len().max(1) as f32).clamp(20.0, 30.0);
 
         let max_seq = self
             .snap
@@ -1014,7 +1134,7 @@ impl<Message> canvas::Program<Message> for SwarmTimelineCanvas<'_> {
 
         let honey_gold = Color::from_rgb8(0xF5, 0xB8, 0x2E);
 
-        for (i, m) in members.iter().enumerate() {
+        for (i, m) in sorted_members.into_iter().enumerate() {
             let cy = pad_t + i as f32 * row_h + row_h * 0.5;
             let pcol = profile_color(&m.profile);
             let scol = state_color(&m.state, self.accent, self.success, self.danger, self.text_muted);
