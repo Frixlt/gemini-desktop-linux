@@ -8,7 +8,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::ipc_swarm::SwarmSnapshot;
 use crate::swarm_viz::{
     MemberLifecycle, SwarmEdge, WITHERED_WAX, compute_member_lifecycles, ease_in_out_cubic,
-    ease_out_back, extract_edges, lerp_color, profile_color, replay_duration_secs,
+    ease_out_back, extract_edges, find_coordinator_idx, lerp_color, profile_color,
+    replay_duration_secs,
 };
 
 pub const EXPORT_W: usize = 1920;
@@ -379,10 +380,35 @@ fn draw_bee_raster(
     let (hx, hy) = rot(6.5 * scale, 0.0);
     cv.fill_circle(hx, hy, 2.8 * scale, dark, alpha);
 
-    // Optional Queen crown
+    // Boss Coordinator design: Officer's Peaked Cap («фуражка») + lit Cigar («сига») with smoke!
     if is_queen {
-        let (qx, qy) = rot(5.6 * scale, -4.8 * scale);
-        cv.fill_circle(qx, qy, 2.6 * scale, [255, 226, 95], alpha);
+        // Cap crown + gold hatband + visor
+        let (c0x, c0y) = rot(2.2 * scale, -4.8 * scale);
+        let (c1x, c1y) = rot(8.5 * scale, -5.2 * scale);
+        cv.draw_line(c0x, c0y, c1x, c1y, 4.4 * scale, [35, 49, 66], alpha);
+        let (b0x, b0y) = rot(2.5 * scale, -2.8 * scale);
+        let (b1x, b1y) = rot(8.4 * scale, -3.0 * scale);
+        cv.draw_line(b0x, b0y, b1x, b1y, 1.6 * scale, [245, 184, 46], alpha);
+        let (v0x, v0y) = rot(6.8 * scale, -2.2 * scale);
+        let (v1x, v1y) = rot(11.6 * scale, -1.2 * scale);
+        cv.draw_line(v0x, v0y, v1x, v1y, 1.8 * scale, [14, 17, 23], alpha);
+        let (starx, stary) = rot(6.2 * scale, -4.6 * scale);
+        cv.fill_circle(starx, stary, 1.3 * scale, [255, 226, 95], alpha);
+
+        // Lit cigar («сига») + glowing ember + rising smoke puffs
+        let (s0x, s0y) = rot(7.4 * scale, 1.4 * scale);
+        let (s1x, s1y) = rot(13.2 * scale, 2.8 * scale);
+        cv.draw_line(s0x, s0y, s1x, s1y, 2.2 * scale, [130, 78, 36], alpha);
+        cv.fill_circle(s1x, s1y, 1.4 * scale, [156, 163, 175], alpha);
+        let pulse = 0.5 + 0.5 * (anim_t * 5.2).sin();
+        cv.fill_circle(s1x + 0.8 * scale, s1y, (1.4 + 0.4 * pulse) * scale, [255, 90, 31], alpha);
+        cv.fill_circle(s1x + 0.8 * scale, s1y, 3.0 * scale, [255, 140, 36], 0.28 * alpha);
+        for puff in 0..3 {
+            let pt = (anim_t * 0.65 + puff as f32 * 0.33) % 1.0;
+            let px = s1x + (1.8 + pt * 5.0 + (pt * 6.0 + puff as f32).sin() * 2.0) * scale;
+            let py = s1y - (3.0 + pt * 12.0) * scale;
+            cv.fill_circle(px, py, (1.5 + pt * 2.6) * scale, [216, 226, 239], (1.0 - pt) * 0.42 * alpha);
+        }
     }
 
     // Sleeping Z bubble
@@ -541,11 +567,15 @@ fn render_replay_frame_hd(cv: &mut Canvas2D, ctx: &ExportContext<'_>, replay_cur
     let center = (STAGE_W as f32 * 0.5, HEADER_H as f32 + STAGE_H as f32 * 0.5);
 
     // 1. Shared chronological birth + organic withering lifecycles
+    //    Anchor Boss / Coordinator directly in the central HIVE hub!
     let lifecycles = compute_member_lifecycles(snap, Some(replay_cursor));
+    let coord_idx = find_coordinator_idx(snap);
     let total_n = snap.members.len();
 
-    // ONLY born agents appear, in STABLE chronological order (`first_seen_seq`, `orig_idx`)
-    let mut born_indices: Vec<usize> = (0..total_n).filter(|&i| lifecycles[i].is_born).collect();
+    // ONLY born worker agents appear on the rings, in STABLE chronological order (`first_seen_seq`, `orig_idx`)
+    let mut born_indices: Vec<usize> = (0..total_n)
+        .filter(|&i| Some(i) != coord_idx && lifecycles[i].is_born)
+        .collect();
     let born_total = born_indices.len();
     born_indices.sort_by_key(|&i| (lifecycles[i].first_seen_seq.unwrap_or(usize::MAX), i));
 
@@ -650,6 +680,7 @@ fn render_replay_frame_hd(cv: &mut Canvas2D, ctx: &ExportContext<'_>, replay_cur
             continue;
         }
         let vis_from = match edge.from_idx {
+            Some(fi) if Some(fi) == coord_idx => None,
             Some(fi) => match orig_to_vis.get(&fi).copied() {
                 Some(v) => Some(v),
                 None => continue,
@@ -657,6 +688,7 @@ fn render_replay_frame_hd(cv: &mut Canvas2D, ctx: &ExportContext<'_>, replay_cur
             None => None,
         };
         let vis_to = match edge.to_idx {
+            Some(ti) if Some(ti) == coord_idx => None,
             Some(ti) => match orig_to_vis.get(&ti).copied() {
                 Some(v) => Some(v),
                 None => continue,
@@ -772,8 +804,9 @@ fn render_replay_frame_hd(cv: &mut Canvas2D, ctx: &ExportContext<'_>, replay_cur
 
         let eff_r = node_r * (0.64 + 0.36 * lc.vitality) * (0.45 + 0.55 * lc.birth_t);
 
-        // Birth sprout ring
+        // Golden spawn beam from central Boss HIVE + birth sprout ring
         if lc.birth_t < 0.99 {
+            cv.draw_line(center.0, center.1, nx, ny, 2.8 * (1.0 - lc.birth_t * 0.4), HONEY, (1.0 - lc.birth_t) * 0.80);
             cv.stroke_circle(nx, ny, eff_r + 4.0 + lc.birth_t * 26.0, 2.4, HONEY, (1.0 - lc.birth_t) * 0.85);
         }
         // Departure flash

@@ -16,7 +16,7 @@ use crate::ipc_swarm::{
 use crate::markdown_view::{self, CopyTarget, ParsedMarkdown, RenderContext};
 use crate::swarm_viz::{
     RosterBeeCanvas, SwarmHiveCanvas, SwarmTimelineCanvas, build_demo_snapshot,
-    compute_member_lifecycles, profile_color, state_color,
+    compute_member_lifecycles, is_coordinator_member, profile_color, state_color,
 };
 use crate::theme::{font_medium, font_semibold};
 use crate::{App, Message, ghost_btn_style};
@@ -1393,12 +1393,14 @@ impl App {
             let la = lifecycles[a];
             let lb = lifecycles[b];
             let tier = |m: &SwarmMember, vit: f32| -> u8 {
-                if m.state == "working" {
+                if is_coordinator_member(m) {
                     0
-                } else if m.state == "failed" || m.state == "error" || vit < 0.35 {
-                    2
-                } else {
+                } else if m.state == "working" {
                     1
+                } else if m.state == "failed" || m.state == "error" || vit < 0.35 {
+                    3
+                } else {
+                    2
                 }
             };
             tier(ma, la.vitality)
@@ -1535,11 +1537,14 @@ impl App {
         let success = pal.success;
         let danger = pal.danger;
 
+        let is_boss = is_coordinator_member(member);
         let is_working = member.state == "working";
         let is_failed = member.state == "failed" || member.state == "error";
-        let is_withered = !is_working && (vitality < 0.35 || is_failed);
+        let is_withered = !is_boss && !is_working && (vitality < 0.35 || is_failed);
         let pcol = profile_color(&member.profile);
-        let state_label = if is_working {
+        let state_label = if is_boss {
+            "начальник"
+        } else if is_working {
             "работает"
         } else if is_failed {
             "ошибка"
@@ -1560,9 +1565,10 @@ impl App {
             member.wake_count
         );
 
-        // Animated mini-bee badge (flapping wings when working, curled with Zzz when sleeping, withered wax when dormant)
+        // Animated mini-bee badge (Boss in cap+cigar, flapping working bee, sleeping Zzz bee, or withered wax)
         let bee_badge = canvas(RosterBeeCanvas {
             phase: self.swarm.anim_phase,
+            is_boss,
             is_working,
             is_failed,
             vitality,

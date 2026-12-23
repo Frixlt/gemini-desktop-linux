@@ -252,6 +252,33 @@ pub fn compute_member_lifecycles(
     out
 }
 
+/// Returns true if this swarm member is the Boss / Coordinator / Orchestrator
+/// who commands the hive from the central HIVE hub.
+pub fn is_coordinator_member(m: &SwarmMember) -> bool {
+    let lname = m.name.trim().to_lowercase();
+    if matches!(lname.as_str(), "coordinator" | "boss" | "queen" | "queen-1" | "orchestrator" | "chief")
+        || lname.starts_with("coordinator")
+        || lname.starts_with("queen")
+    {
+        return true;
+    }
+    let lrole = m.role.trim().to_lowercase();
+    lrole.contains("orchestrat") || lrole.contains("coordinat") || lrole.contains("руковод")
+}
+
+/// Find the primary Boss / Coordinator member index so they sit in the central HIVE hub
+/// and all dispatches/spawns radiate directly out of HIVE.
+pub fn find_coordinator_idx(snap: &SwarmSnapshot) -> Option<usize> {
+    // Prefer exact "coordinator" or "queen-1" match first
+    if let Some(i) = snap.members.iter().position(|m| {
+        let l = m.name.trim().to_lowercase();
+        l == "coordinator" || l == "queen-1" || l == "boss"
+    }) {
+        return Some(i);
+    }
+    snap.members.iter().position(is_coordinator_member)
+}
+
 #[derive(Debug, Clone)]
 pub struct SwarmEdge {
     pub from_idx: Option<usize>, // None => Central Hive Hub
@@ -577,20 +604,20 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
             .max(1);
         let edges = self.snap.map(extract_edges).unwrap_or_default();
 
-        // Build chronological / active visible list:
-        // - In Replay: ONLY born agents (`lc.is_born`) appear!
-        //   Keep stable chronological angular order for Replay so nodes never jump around.
-        // - In Live: sort by working + vitality + recency; in Focus mode hide completely
-        //   withered husks beyond `focus_cap`.
+        // Anchor the Boss / Coordinator directly in the central HIVE hub so every
+        // dispatch & agent spawn radiates directly out of HIVE!
+        let coord_idx = self.snap.and_then(find_coordinator_idx);
+        let worker_total = total_n.saturating_sub(usize::from(coord_idx.is_some()));
+
+        // Build chronological / active visible worker list (excluding Boss who sits in HIVE):
         let focus_cap = if self.compact { 10 } else { 14 };
         let (visible_indices, focused, born_count) = if self.replay_cursor.is_some() {
-            let mut born: Vec<usize> = (0..total_n).filter(|&i| lifecycles[i].is_born).collect();
+            let mut born: Vec<usize> = (0..total_n)
+                .filter(|&i| Some(i) != coord_idx && lifecycles[i].is_born)
+                .collect();
             let born_total = born.len();
-            // Stable chronological order by (first_seen_seq, orig_idx)
             born.sort_by_key(|&i| (lifecycles[i].first_seen_seq.unwrap_or(usize::MAX), i));
             if !self.show_all_members && born.len() > focus_cap {
-                // Keep living cells (`vitality > 0.15`) + most recently active up to focus_cap,
-                // while preserving their chronological order so nothing jumps!
                 let mut by_vit = born.clone();
                 by_vit.sort_by(|&a, &b| {
                     lifecycles[b]
@@ -606,7 +633,7 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
                 (born, false, born_total)
             }
         } else {
-            let mut ranked: Vec<usize> = (0..total_n).collect();
+            let mut ranked: Vec<usize> = (0..total_n).filter(|&i| Some(i) != coord_idx).collect();
             ranked.sort_by(|&a, &b| {
                 let ma = &all_members[a];
                 let mb = &all_members[b];
@@ -618,11 +645,11 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
                     .then_with(|| mb.wake_count.cmp(&ma.wake_count))
                     .then_with(|| ma.name.cmp(&mb.name))
             });
-            let is_focused = !self.show_all_members && total_n > focus_cap;
+            let is_focused = !self.show_all_members && worker_total > focus_cap;
             if is_focused {
                 ranked.truncate(focus_cap);
             }
-            (ranked, is_focused, total_n)
+            (ranked, is_focused, worker_total)
         };
 
         let n = visible_indices.len();
@@ -763,7 +790,9 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
         let mut past_edges: HashMap<EdgeKey, EdgeStats> = HashMap::new();
 
         for (idx, edge) in edges.iter().enumerate() {
+            // Map Boss / Coordinator edges directly to the central HIVE hub (`None`)!
             let vis_from = match edge.from_idx {
+                Some(fi) if Some(fi) == coord_idx => None,
                 Some(fi) => match orig_to_vis.get(&fi).copied() {
                     Some(v) => Some(v),
                     None => continue,
@@ -771,6 +800,7 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
                 None => None,
             };
             let vis_to = match edge.to_idx {
+                Some(ti) if Some(ti) == coord_idx => None,
                 Some(ti) => match orig_to_vis.get(&ti).copied() {
                     Some(v) => Some(v),
                     None => continue,
@@ -1047,8 +1077,21 @@ impl<Message> canvas::Program<Message> for SwarmHiveCanvas<'_> {
             // Effective cell radius shrinks organically with withering & pops in with birth_t
             let eff_r = node_r * (0.64 + 0.36 * lc.vitality) * (0.45 + 0.55 * lc.birth_t);
 
-            // Golden birth-sprout ring when agent newly appears in Replay
+            // Golden spawn beam from central HIVE + birth-sprout ring when Boss spawns a new agent
             if lc.birth_t < 0.99 {
+                let beam = Path::line(center, pt);
+                frame.stroke(
+                    &beam,
+                    Stroke {
+                        style: canvas::Style::Solid(Color {
+                            a: (1.0 - lc.birth_t) * 0.78,
+                            ..honey_gold
+                        }),
+                        width: 2.2 * (1.0 - lc.birth_t * 0.4),
+                        line_cap: LineCap::Round,
+                        ..Stroke::default()
+                    },
+                );
                 let sprout_r = eff_r + 3.0 + lc.birth_t * 18.0;
                 frame.stroke(
                     &Path::circle(pt, sprout_r),
@@ -1470,19 +1513,92 @@ fn draw_bee(
             },
         );
 
-        // Optional golden Queen crown
+        // Boss Coordinator design: Officer's Peaked Cap («фуражка») + lit Cigar («сига») with rising smoke!
         if is_queen {
-            let crown = Path::new(|b| {
-                let cx = head_pt.x - 0.5 * scale;
-                let cy = -2.6 * scale;
-                b.move_to(Point::new(cx - 2.4 * scale, cy));
-                b.line_to(Point::new(cx - 2.0 * scale, cy - 3.0 * scale));
-                b.line_to(Point::new(cx, cy - 1.3 * scale));
-                b.line_to(Point::new(cx + 2.0 * scale, cy - 3.0 * scale));
-                b.line_to(Point::new(cx + 2.4 * scale, cy));
+            let cx = head_pt.x - 0.3 * scale;
+            let cy = -2.0 * scale;
+
+            // 1. Flared officer's cap crown (dark navy-charcoal)
+            let cap_top = Path::new(|b| {
+                b.move_to(Point::new(cx - 3.3 * scale, cy - 0.4 * scale));
+                b.line_to(Point::new(cx - 4.4 * scale, cy - 3.8 * scale));
+                b.line_to(Point::new(cx + 3.2 * scale, cy - 4.4 * scale));
+                b.line_to(Point::new(cx + 2.6 * scale, cy - 0.6 * scale));
                 b.close();
             });
-            frame.fill(&crown, Color::from_rgb8(0xFF, 0xDF, 0x5D));
+            frame.fill(&cap_top, Color::from_rgb8(0x23, 0x31, 0x42));
+            frame.stroke(
+                &cap_top,
+                Stroke {
+                    style: canvas::Style::Solid(Color::from_rgb8(0x11, 0x18, 0x22)),
+                    width: 0.7 * scale,
+                    ..Stroke::default()
+                },
+            );
+
+            // 2. Gold cap hatband + cockade emblem
+            let band = Path::new(|b| {
+                b.move_to(Point::new(cx - 3.2 * scale, cy - 0.6 * scale));
+                b.line_to(Point::new(cx + 2.6 * scale, cy - 0.8 * scale));
+            });
+            frame.stroke(
+                &band,
+                Stroke {
+                    style: canvas::Style::Solid(Color::from_rgb8(0xF5, 0xB8, 0x2E)),
+                    width: 1.35 * scale,
+                    line_cap: LineCap::Butt,
+                    ..Stroke::default()
+                },
+            );
+            frame.fill(
+                &Path::circle(Point::new(cx + 0.5 * scale, cy - 2.4 * scale), 1.05 * scale),
+                Color::from_rgb8(0xFF, 0xDF, 0x5D),
+            );
+
+            // 3. Sleek glossy black visor jutting forward
+            let visor = Path::new(|b| {
+                b.move_to(Point::new(cx + 1.0 * scale, cy - 0.3 * scale));
+                b.line_to(Point::new(cx + 5.6 * scale, cy + 0.4 * scale));
+                b.line_to(Point::new(cx + 4.4 * scale, cy + 1.2 * scale));
+                b.line_to(Point::new(cx + 0.6 * scale, cy + 0.4 * scale));
+                b.close();
+            });
+            frame.fill(&visor, Color::from_rgb8(0x0E, 0x11, 0x17));
+
+            // 4. Lit cigar («сига») with ash, pulsing orange-red ember & rising smoke puffs
+            let cig_start = Point::new(head_pt.x + 1.3 * scale, 1.3 * scale);
+            let cig_tip = Point::new(head_pt.x + 6.4 * scale, 2.5 * scale);
+            let cigar = Path::line(cig_start, cig_tip);
+            frame.stroke(
+                &cigar,
+                Stroke {
+                    style: canvas::Style::Solid(Color::from_rgb8(0x82, 0x4E, 0x24)),
+                    width: 1.85 * scale,
+                    line_cap: LineCap::Round,
+                    ..Stroke::default()
+                },
+            );
+            // Ash collar + pulsing glowing ember
+            let ember_pulse = 0.5 + 0.5 * (anim_t * 5.2).sin();
+            frame.fill(&Path::circle(cig_tip, 1.15 * scale), Color::from_rgb8(0x9C, 0xA3, 0xAF));
+            frame.fill(
+                &Path::circle(Point::new(cig_tip.x + 0.5 * scale, cig_tip.y + 0.1 * scale), (1.05 + 0.35 * ember_pulse) * scale),
+                Color::from_rgba8(0xFF, 0x5A, 0x1F, 0.85 + 0.15 * ember_pulse),
+            );
+            frame.fill(
+                &Path::circle(Point::new(cig_tip.x + 0.5 * scale, cig_tip.y + 0.1 * scale), 2.2 * scale),
+                Color::from_rgba8(0xFF, 0x8C, 0x24, 0.24 + 0.16 * ember_pulse),
+            );
+
+            // 3 animated curling smoke puffs drifting upward from the cigar tip
+            for puff in 0..3 {
+                let t = (anim_t * 0.65 + puff as f32 * 0.33) % 1.0;
+                let sx = cig_tip.x + (1.2 + t * 3.8 + (t * 6.0 + puff as f32).sin() * 1.4) * scale;
+                let sy = cig_tip.y - (2.2 + t * 9.5) * scale;
+                let sr = (1.1 + t * 2.1) * scale;
+                let sa = (1.0 - t) * 0.42;
+                frame.fill(&Path::circle(Point::new(sx, sy), sr), Color::from_rgba8(0xD8, 0xE2, 0xEF, sa));
+            }
         }
     });
 }
@@ -1815,6 +1931,7 @@ fn truncate_label(s: &str, max_chars: usize) -> String {
 /// - `withered` (`vitality < 0.35 || failed`): desaturated cracked aged-wax mini-hex + dim dormant bee
 pub struct RosterBeeCanvas {
     pub phase: f32,
+    pub is_boss: bool,
     pub is_working: bool,
     pub is_failed: bool,
     pub vitality: f32,
@@ -1837,10 +1954,12 @@ impl<Message> canvas::Program<Message> for RosterBeeCanvas {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let cx = bounds.width * 0.44;
-        let cy = bounds.height * 0.56;
-        let withered = !self.is_working && (self.vitality < 0.35 || self.is_failed);
-        let accent_col = if self.is_failed {
+        let cx = bounds.width * 0.42;
+        let cy = bounds.height * 0.58;
+        let withered = !self.is_boss && !self.is_working && (self.vitality < 0.35 || self.is_failed);
+        let accent_col = if self.is_boss {
+            Color::from_rgb8(0xF5, 0xB8, 0x2E)
+        } else if self.is_failed {
             self.danger
         } else {
             lerp_color(WITHERED_WAX, self.profile_col, self.vitality.powf(0.75))
@@ -1849,11 +1968,11 @@ impl<Message> canvas::Program<Message> for RosterBeeCanvas {
         // Mini honeycomb cell backdrop behind the bee
         let cell_r = if withered { 9.5 } else { 11.5 };
         let cell_hex = hex_path(Point::new(cx, cy), cell_r);
-        let cell_alpha = if withered { 0.38 } else { 0.85 };
+        let cell_alpha = if withered { 0.38 } else { 0.88 };
         frame.fill(
             &cell_hex,
             Color {
-                a: if self.is_working { 0.22 } else { 0.11 },
+                a: if self.is_boss || self.is_working { 0.24 } else { 0.11 },
                 ..accent_col
             },
         );
@@ -1861,24 +1980,36 @@ impl<Message> canvas::Program<Message> for RosterBeeCanvas {
             &cell_hex,
             Stroke {
                 style: canvas::Style::Solid(Color { a: cell_alpha, ..accent_col }),
-                width: if self.is_working { 1.6 } else { 1.1 },
+                width: if self.is_boss || self.is_working { 1.7 } else { 1.1 },
                 line_join: LineJoin::Round,
                 ..Stroke::default()
             },
         );
 
-        if self.is_working {
-            // Energetic hovering figure-8 bobbing + emerald working shimmer + fast-flapping wings
-            let t = self.phase * 2.8 + self.seed * 1.9;
+        if self.is_boss || self.is_working {
+            // Energetic hovering figure-8 bobbing + working shimmer + fast-flapping wings
+            let t = self.phase * (if self.is_boss { 1.6 } else { 2.8 }) + self.seed * 1.9;
             let pulse = 0.5 + 0.5 * (t * 1.6).sin();
             frame.fill(
                 &Path::circle(Point::new(cx, cy), cell_r + 2.0 + pulse * 2.5),
-                Color { a: 0.12 + 0.10 * pulse, ..self.success },
+                Color { a: 0.12 + 0.10 * pulse, ..if self.is_boss { accent_col } else { self.success } },
             );
-            let bx = cx + t.cos() * 3.8;
-            let by = cy - 1.0 + (t * 2.0).sin() * 2.4;
-            let heading = ((t * 2.0).cos() * 4.8).atan2(-t.sin() * 3.8) * 0.25;
-            draw_bee(&mut frame, Point::new(bx, by), heading, self.phase * 1.5 + self.seed, 0.92, false, false);
+            let bx = cx + t.cos() * (if self.is_boss { 2.2 } else { 3.8 });
+            let by = cy - 0.5 + (t * 2.0).sin() * (if self.is_boss { 1.4 } else { 2.4 });
+            let heading = if self.is_boss {
+                (t.sin() * -0.14).clamp(-0.2, 0.2)
+            } else {
+                ((t * 2.0).cos() * 4.8).atan2(-t.sin() * 3.8) * 0.25
+            };
+            draw_bee(
+                &mut frame,
+                Point::new(bx, by),
+                heading,
+                self.phase * 1.3 + self.seed,
+                if self.is_boss { 0.96 } else { 0.92 },
+                self.is_boss,
+                false,
+            );
         } else if withered {
             // Withered cracked wax cell + small dormant bee
             let crack = Path::new(|b| {
