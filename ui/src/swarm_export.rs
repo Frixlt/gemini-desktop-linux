@@ -402,27 +402,28 @@ fn draw_bee_raster(
         cv.draw_line(v0x, v0y, v1x, v1y, 2.4 * scale, [11, 14, 21], alpha);
         cv.draw_line(v0x, v0y - 0.8 * scale, v1x, v1y - 0.8 * scale, 0.8 * scale, [200, 222, 248], 0.55 * alpha);
 
-        // Bold lit cigar («сига») with dark outline, ash, fiery ember & rising smoke
-        let (s0x, s0y) = rot(7.2 * scale, 1.5 * scale);
-        let (s1x, s1y) = rot(14.5 * scale, 3.3 * scale);
-        cv.draw_line(s0x, s0y, s1x, s1y, 3.6 * scale, [28, 16, 7], alpha);
-        cv.draw_line(s0x, s0y, s1x, s1y, 2.6 * scale, [168, 100, 44], alpha);
-        cv.fill_circle(s1x, s1y, 1.75 * scale, [203, 213, 225], alpha);
-        let pulse = 0.5 + 0.5 * (anim_t * if sleeping { 2.2 } else { 5.4 }).sin();
-        cv.fill_circle(s1x + 0.9 * scale, s1y, (1.7 + 0.45 * pulse) * scale, [255, 77, 26], alpha);
-        cv.fill_circle(s1x + 0.9 * scale, s1y, 3.8 * scale, [255, 146, 36], (if sleeping { 0.22 } else { 0.36 }) * alpha);
-        let smoke_spd = if sleeping { 0.38 } else { 0.68 };
-        for puff in 0..3 {
-            let pt = (anim_t * smoke_spd + puff as f32 * 0.33) % 1.0;
-            let px = s1x + (2.0 + pt * 5.8 + (pt * 6.0 + puff as f32).sin() * 2.2) * scale;
-            let py = s1y - (3.4 + pt * 14.0) * scale;
-            cv.fill_circle(
-                px,
-                py,
-                (1.8 + pt * 3.1) * scale,
-                [226, 236, 248],
-                (1.0 - pt) * (if sleeping { 0.40 } else { 0.60 }) * alpha,
-            );
+        // Bold lit cigar («сига») with dark outline, ash, fiery ember & smoke — only while awake!
+        if !sleeping {
+            let (s0x, s0y) = rot(7.2 * scale, 1.5 * scale);
+            let (s1x, s1y) = rot(14.5 * scale, 3.3 * scale);
+            cv.draw_line(s0x, s0y, s1x, s1y, 3.6 * scale, [28, 16, 7], alpha);
+            cv.draw_line(s0x, s0y, s1x, s1y, 2.6 * scale, [168, 100, 44], alpha);
+            cv.fill_circle(s1x, s1y, 1.75 * scale, [203, 213, 225], alpha);
+            let pulse = 0.5 + 0.5 * (anim_t * 5.4).sin();
+            cv.fill_circle(s1x + 0.9 * scale, s1y, (1.7 + 0.45 * pulse) * scale, [255, 77, 26], alpha);
+            cv.fill_circle(s1x + 0.9 * scale, s1y, 3.8 * scale, [255, 146, 36], 0.36 * alpha);
+            for puff in 0..3 {
+                let pt = (anim_t * 0.68 + puff as f32 * 0.33) % 1.0;
+                let px = s1x + (2.0 + pt * 5.8 + (pt * 6.0 + puff as f32).sin() * 2.2) * scale;
+                let py = s1y - (3.4 + pt * 14.0) * scale;
+                cv.fill_circle(
+                    px,
+                    py,
+                    (1.8 + pt * 3.1) * scale,
+                    [226, 236, 248],
+                    (1.0 - pt) * 0.60 * alpha,
+                );
+            }
         }
     }
 

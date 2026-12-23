@@ -1714,49 +1714,50 @@ fn draw_bee(
                 },
             );
 
-            // 4. Bold lit cigar («сига») with dark outline, ash collar, fiery pulsing ember & rising smoke
-            let cig_start = Point::new(head_pt.x + 1.1 * scale, 1.3 * scale);
-            let cig_tip = Point::new(head_pt.x + 7.6 * scale, 2.9 * scale);
-            let cigar = Path::line(cig_start, cig_tip);
-            frame.stroke(
-                &cigar,
-                Stroke {
-                    style: canvas::Style::Solid(Color::from_rgb8(0x1C, 0x10, 0x07)),
-                    width: 3.1 * scale,
-                    line_cap: LineCap::Round,
-                    ..Stroke::default()
-                },
-            );
-            frame.stroke(
-                &cigar,
-                Stroke {
-                    style: canvas::Style::Solid(Color::from_rgb8(0xA8, 0x64, 0x2C)),
-                    width: 2.25 * scale,
-                    line_cap: LineCap::Round,
-                    ..Stroke::default()
-                },
-            );
-            let ember_pulse = 0.5 + 0.5 * (anim_t * if sleeping { 2.2 } else { 5.4 }).sin();
-            frame.fill(&Path::circle(cig_tip, 1.45 * scale), Color::from_rgb8(0xCB, 0xD5, 0xE1));
-            let ember_pt = Point::new(cig_tip.x + 0.7 * scale, cig_tip.y + 0.15 * scale);
-            frame.fill(
-                &Path::circle(ember_pt, (1.35 + 0.40 * ember_pulse) * scale),
-                Color::from_rgba8(0xFF, 0x4D, 0x1A, if sleeping { 0.65 + 0.15 * ember_pulse } else { 0.90 + 0.10 * ember_pulse }),
-            );
-            frame.fill(
-                &Path::circle(ember_pt, 3.0 * scale),
-                Color::from_rgba8(0xFF, 0x92, 0x24, if sleeping { 0.18 + 0.10 * ember_pulse } else { 0.34 + 0.18 * ember_pulse }),
-            );
+            // 4. Bold lit cigar («сига») with dark outline, ash, fiery ember & smoke — only while awake!
+            if !sleeping {
+                let cig_start = Point::new(head_pt.x + 1.1 * scale, 1.3 * scale);
+                let cig_tip = Point::new(head_pt.x + 7.6 * scale, 2.9 * scale);
+                let cigar = Path::line(cig_start, cig_tip);
+                frame.stroke(
+                    &cigar,
+                    Stroke {
+                        style: canvas::Style::Solid(Color::from_rgb8(0x1C, 0x10, 0x07)),
+                        width: 3.1 * scale,
+                        line_cap: LineCap::Round,
+                        ..Stroke::default()
+                    },
+                );
+                frame.stroke(
+                    &cigar,
+                    Stroke {
+                        style: canvas::Style::Solid(Color::from_rgb8(0xA8, 0x64, 0x2C)),
+                        width: 2.25 * scale,
+                        line_cap: LineCap::Round,
+                        ..Stroke::default()
+                    },
+                );
+                let ember_pulse = 0.5 + 0.5 * (anim_t * 5.4).sin();
+                frame.fill(&Path::circle(cig_tip, 1.45 * scale), Color::from_rgb8(0xCB, 0xD5, 0xE1));
+                let ember_pt = Point::new(cig_tip.x + 0.7 * scale, cig_tip.y + 0.15 * scale);
+                frame.fill(
+                    &Path::circle(ember_pt, (1.35 + 0.40 * ember_pulse) * scale),
+                    Color::from_rgba8(0xFF, 0x4D, 0x1A, 0.90 + 0.10 * ember_pulse),
+                );
+                frame.fill(
+                    &Path::circle(ember_pt, 3.0 * scale),
+                    Color::from_rgba8(0xFF, 0x92, 0x24, 0.34 + 0.18 * ember_pulse),
+                );
 
-            // 3 animated curling smoke puffs drifting upward from the cigar tip
-            let smoke_speed = if sleeping { 0.38 } else { 0.68 };
-            for puff in 0..3 {
-                let t = (anim_t * smoke_speed + puff as f32 * 0.33) % 1.0;
-                let sx = cig_tip.x + (1.5 + t * 4.5 + (t * 6.0 + puff as f32).sin() * 1.6) * scale;
-                let sy = cig_tip.y - (2.6 + t * 11.5) * scale;
-                let sr = (1.35 + t * 2.5) * scale;
-                let sa = (1.0 - t) * if sleeping { 0.38 } else { 0.58 };
-                frame.fill(&Path::circle(Point::new(sx, sy), sr), Color::from_rgba8(0xE2, 0xEC, 0xF8, sa));
+                // 3 animated curling smoke puffs drifting upward from the cigar tip
+                for puff in 0..3 {
+                    let t = (anim_t * 0.68 + puff as f32 * 0.33) % 1.0;
+                    let sx = cig_tip.x + (1.5 + t * 4.5 + (t * 6.0 + puff as f32).sin() * 1.6) * scale;
+                    let sy = cig_tip.y - (2.6 + t * 11.5) * scale;
+                    let sr = (1.35 + t * 2.5) * scale;
+                    let sa = (1.0 - t) * 0.58;
+                    frame.fill(&Path::circle(Point::new(sx, sy), sr), Color::from_rgba8(0xE2, 0xEC, 0xF8, sa));
+                }
             }
         }
     });
